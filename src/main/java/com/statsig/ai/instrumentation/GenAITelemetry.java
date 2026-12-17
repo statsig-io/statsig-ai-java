@@ -74,9 +74,12 @@ public final class GenAITelemetry {
     }
     // The prompt version, Statsig context and environment let the call be attributed and graded.
     // Template variables usually hold user input, so they follow the input message capture option.
-    attributes.putAll(
-        StatsigContextUtils.getPromptSpanAttrs(
-            ctx, config.getCaptureOptions().captureInputMessages()));
+    boolean captureInput = config.getCaptureOptions().captureInputMessages();
+    if (captureInput) {
+      // Lets the workflow spans around this call record the variables too.
+      StatsigContextUtils.recordInputCapture(ctx);
+    }
+    attributes.putAll(StatsigContextUtils.getPromptSpanAttrs(ctx, captureInput));
     attributes.putAll(StatsigContextUtils.getStatsigSpanAttrs(ctx));
     attributes.putAll(StatsigContextUtils.getEnvironmentSpanAttrs(ctx));
 

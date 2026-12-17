@@ -21,7 +21,9 @@ import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.services.blocking.ChatService;
 import com.openai.services.blocking.chat.ChatCompletionService;
 import com.statsig.StatsigUser;
+import com.statsig.ai.instrumentation.openai.GenAICaptureOptions;
 import com.statsig.ai.instrumentation.openai.OpenAIWrapper;
+import com.statsig.ai.instrumentation.openai.OpenAIWrapperConfig;
 import com.statsig.ai.trace.options.WrapOptions;
 import com.statsig.ai.trace.singleton.OtelSingleton;
 import io.opentelemetry.api.common.AttributeKey;
@@ -562,7 +564,7 @@ public class GenAISpansTest {
   }
 
   @Test
-  public void workflowSpansLeaveTheTemplateVariablesOffByDefault() {
+  public void workflowSpansLeaveTheTemplateVariablesOffWithoutInputCapture() {
     Context ctx =
         StatsigContextUtils.withPromptVersion(
             Context.current(), "support_agent", "Version 3", "version-3");
@@ -614,14 +616,139 @@ public class GenAISpansTest {
   }
 
   @Test
-  public void captureTemplateVariablesIsOffByDefault() {
-    assertFalse(WrapOptions.workflow("agent-turn").build().getCaptureTemplateVariables());
-    assertFalse(WrapOptions.tool("lookup").build().getCaptureTemplateVariables());
-    assertTrue(
+  public void workflowSpansRecordTheTemplateVariablesWhenAModelCallInsideCapturesInputMessages() {
+    runTurn(
+        GenAICaptureOptions.builder().captureInputMessages(true).build(),
+        WrapOptions.workflow("agent-turn").build());
+
+    Map<String, String> expected = new HashMap<String, String>();
+    expected.put(MODEL_SPAN, "{\"input\":\"Hi\"}");
+    expected.put("agent-turn", "{\"input\":\"Hi\"}");
+    assertEquals(expected, templateVariablesBySpan());
+    assertEquals(
+        "{\"input\":\"Hi\"}",
+        event("invoke_workflow").metadata.get("statsig.llm.prompt_template_variables"));
+  }
+
+  @Test
+  public void workflowSpansRecordTheTemplateVariablesWhenAModelCallInsideCapturesAll() {
+    runTurn(
+        GenAICaptureOptions.builder().captureAll(true).build(),
+        WrapOptions.workflow("agent-turn").build());
+
+    assertEquals("{\"input\":\"Hi\"}", templateVariablesBySpan().get("agent-turn"));
+  }
+
+  @Test
+  public void workflowSpansLeaveTheTemplateVariablesOffWhenTheModelCallsCaptureNoInput() {
+    runTurn(
+        GenAICaptureOptions.builder().captureOutputMessages(true).build(),
+        WrapOptions.workflow("agent-turn").build());
+
+    Map<String, String> expected = new HashMap<String, String>();
+    expected.put(MODEL_SPAN, null);
+    expected.put("agent-turn", null);
+    assertEquals(expected, templateVariablesBySpan());
+  }
+
+  @Test
+  public void captureTemplateVariablesFalseOverridesInputCapture() {
+    runTurn(
+        GenAICaptureOptions.builder().captureAll(true).build(),
+        WrapOptions.workflow("agent-turn").setCaptureTemplateVariables(false).build());
+
+    Map<String, String> expected = new HashMap<String, String>();
+    expected.put(MODEL_SPAN, "{\"input\":\"Hi\"}");
+    expected.put("agent-turn", null);
+    assertEquals(expected, templateVariablesBySpan());
+    assertTemplateVariablesOff("invoke_workflow");
+  }
+
+  @Test
+  public void workflowSpansFollowInputCaptureOfTheModelCallsInsideThemNotBesideThem() {
+    OpenAIClient capturing = wrapWithCapture(captureInput());
+    Context ctx =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    try (Scope ignored = ctx.makeCurrent()) {
+      startWorkflow(
+          "outer",
+          () -> {
+            renderTemplate("Hi");
+            startWorkflow("no-calls", () -> "ok");
+            return wrap(
+                    WrapOptions.tool("lookup").build(),
+                    () ->
+                        startWorkflow("inner", () -> capturing.chat().completions().create(params)))
+                .get();
+          });
+    }
+
+    Map<String, String> expected = new HashMap<String, String>();
+    expected.put(MODEL_SPAN, "{\"input\":\"Hi\"}");
+    expected.put("inner", "{\"input\":\"Hi\"}");
+    expected.put("execute_tool", null);
+    expected.put("no-calls", null);
+    expected.put("outer", "{\"input\":\"Hi\"}");
+    assertEquals(expected, templateVariablesBySpan());
+  }
+
+  @Test
+  public void captureTemplateVariablesIsUnsetByDefault() {
+    assertNull(WrapOptions.workflow("agent-turn").build().getCaptureTemplateVariables());
+    assertNull(WrapOptions.tool("lookup").build().getCaptureTemplateVariables());
+    assertEquals(
+        Boolean.TRUE,
         WrapOptions.workflow("agent-turn")
             .setCaptureTemplateVariables(true)
             .build()
             .getCaptureTemplateVariables());
+    assertEquals(
+        Boolean.FALSE,
+        WrapOptions.workflow("agent-turn")
+            .setCaptureTemplateVariables(false)
+            .build()
+            .getCaptureTemplateVariables());
+  }
+
+  private static GenAICaptureOptions captureInput() {
+    return GenAICaptureOptions.builder().captureInputMessages(true).build();
+  }
+
+  private OpenAIClient wrapWithCapture(GenAICaptureOptions capture) {
+    return OpenAIWrapper.wrap(
+        mockOpenAIClient(params), OpenAIWrapperConfig.builder().setCaptureOptions(capture).build());
+  }
+
+  // Renders the prompt and makes one model call in a workflow span with the given options.
+  private void runTurn(GenAICaptureOptions capture, WrapOptions options) {
+    OpenAIClient client = wrapWithCapture(capture);
+    Context ctx =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    try (Scope ignored = ctx.makeCurrent()) {
+      startWorkflow(
+          options,
+          () -> {
+            renderTemplate("Hi");
+            return client.chat().completions().create(params);
+          });
+    }
+  }
+
+  // Keyed by workflow name for workflow spans, and by span name for the others.
+  private Map<String, String> templateVariablesBySpan() {
+    Map<String, String> result = new HashMap<String, String>();
+    for (SpanData span : exporter.getFinishedSpanItems()) {
+      String workflowName = span.getAttributes().get(WORKFLOW_NAME);
+      result.put(
+          workflowName != null ? workflowName : span.getName(),
+          span.getAttributes()
+              .get(AttributeKey.stringKey("statsig.llm.prompt_template_variables")));
+    }
+    return result;
   }
 
   // What PromptVersion.getPromptMessages records when the version renders its prompt.

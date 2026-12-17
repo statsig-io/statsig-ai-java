@@ -110,8 +110,9 @@ public final class GenAISpans {
    * statsig.span.llm_root=1}, and returns its result. Model calls inside it aren't marked. See
    * {@link GenAISpans}.
    *
-   * <p>The span takes the default options, so it doesn't record prompt template variables. To
-   * record them, use {@link #startWorkflow(WrapOptions, Supplier)} with {@link
+   * <p>The span takes the default options, so it records prompt template variables only if a
+   * wrapped model call inside it has input message capture on. To choose, use {@link
+   * #startWorkflow(WrapOptions, Supplier)} with {@link
    * WrapOptions.WorkflowBuilder#setCaptureTemplateVariables(boolean)}.
    */
   public static <T> T startWorkflow(String name, Supplier<T> body) {
@@ -203,9 +204,6 @@ public final class GenAISpans {
       WrapOptions options, boolean llmRoot, Body<T, E> body) throws E {
     boolean isWorkflow = options.getType() == WrapOptions.Type.WORKFLOW;
     String spanName = isWorkflow ? WORKFLOW_SPAN_NAME : TOOL_SPAN_NAME;
-    // Template variables usually hold user input, so a workflow span records them only on opt-in,
-    // like model call spans with input message capture. Tool spans never do.
-    boolean includeTemplateVariables = isWorkflow && options.getCaptureTemplateVariables();
 
     Context parent = Context.current();
     if (options.getUser() != null || options.getActivityID() != null) {
@@ -216,6 +214,7 @@ public final class GenAISpans {
     // A workflow stands for the whole turn, so the model calls it makes aren't LLM roots.
     if (isWorkflow) {
       parent = parent.with(StatsigTraceConventions.CTX_GEN_AI_ROOT, spanName);
+      parent = StatsigContextUtils.withWorkflowInputCapture(parent);
     }
 
     Span span =
@@ -241,7 +240,9 @@ public final class GenAISpans {
       setAttributes(telemetry, StatsigContextUtils.getStatsigSpanAttrs(spanCtx));
       setAttributes(telemetry, StatsigContextUtils.getEnvironmentSpanAttrs(spanCtx));
       setAttributes(
-          telemetry, StatsigContextUtils.getPromptSpanAttrs(spanCtx, includeTemplateVariables));
+          telemetry,
+          StatsigContextUtils.getPromptSpanAttrs(
+              spanCtx, includeTemplateVariables(options, spanCtx)));
       setTypeAttributes(telemetry, options, isWorkflow);
 
       T result = body.call();
@@ -255,7 +256,7 @@ public final class GenAISpans {
                       } else {
                         telemetry.fail(unwrap(error));
                       }
-                      end(telemetry, spanCtx, includeTemplateVariables);
+                      end(telemetry, spanCtx, options);
                     });
         // A plain CompletableFuture's chained future is a CompletableFuture too, so it can stand
         // in for the body's result. It completes after the span ends.
@@ -267,11 +268,11 @@ public final class GenAISpans {
         return result;
       }
       telemetry.setStatus(StatusCode.OK);
-      end(telemetry, spanCtx, includeTemplateVariables);
+      end(telemetry, spanCtx, options);
       return result;
     } catch (Throwable t) {
       telemetry.fail(t);
-      end(telemetry, spanCtx, includeTemplateVariables);
+      end(telemetry, spanCtx, options);
       throw t;
     }
   }
@@ -292,12 +293,24 @@ public final class GenAISpans {
     }
   }
 
-  private static void end(
-      SpanTelemetry telemetry, Context spanCtx, boolean includeTemplateVariables) {
+  private static void end(SpanTelemetry telemetry, Context spanCtx, WrapOptions options) {
     // Read again, like Node, to record the prompt template variables rendered inside the span.
     setAttributes(
-        telemetry, StatsigContextUtils.getPromptSpanAttrs(spanCtx, includeTemplateVariables));
+        telemetry,
+        StatsigContextUtils.getPromptSpanAttrs(
+            spanCtx, includeTemplateVariables(options, spanCtx)));
     telemetry.end(spanCtx);
+  }
+
+  // Template variables usually hold user input. Unless the options set captureTemplateVariables, a
+  // workflow span records them only if a model call inside it captured its input, as model call
+  // spans do. Tool spans never record them.
+  private static boolean includeTemplateVariables(WrapOptions options, Context spanCtx) {
+    if (options.getType() != WrapOptions.Type.WORKFLOW) {
+      return false;
+    }
+    Boolean capture = options.getCaptureTemplateVariables();
+    return capture != null ? capture : StatsigContextUtils.isWorkflowInputCaptured(spanCtx);
   }
 
   private static void setAttributes(SpanTelemetry telemetry, Map<String, ?> attrs) {
