@@ -237,7 +237,20 @@ List<PromptMessage> messages =
         });
 ```
 
-Inside `withLive` or `withVersion` for the same version, rendering records the variables as `statsig.llm.prompt_template_variables`. Workflow spans from `wrap` and `startWorkflow` always get them. Template variables usually hold user input, so model call spans get them only when `captureInputMessages` (or `captureAll`) is set. Rendering a different version inside the scope records nothing.
+Inside `withLive` or `withVersion` for the same version, rendering can record the variables as `statsig.llm.prompt_template_variables`, so the request can be re-run on another version. Template variables usually hold user input, so they're off by default. Model call spans get them only when `captureInputMessages` (or `captureAll`) is set. Workflow spans from `wrap` and `startWorkflow` get them only when their options set `setCaptureTemplateVariables(true)`; the `startWorkflow` and `startWorkflowCallable` overloads that take a name use the default options, so use the ones that take `WrapOptions`. Tool spans never get them. `Eval` record and scorer spans always get them, since they hold dataset inputs. Rendering a different version inside the scope records nothing.
+
+```java
+import static com.statsig.ai.trace.GenAISpans.startWorkflow;
+
+import com.statsig.ai.trace.options.WrapOptions;
+
+String answer =
+    prompt.withLive(
+        () ->
+            startWorkflow(
+                WrapOptions.workflow("support_turn").setCaptureTemplateVariables(true).build(),
+                () -> runAgent(live.getPromptMessages(Collections.singletonMap("input", input)))));
+```
 
 ## Tracing
 
@@ -289,7 +302,7 @@ withStatsigEnvironment("staging_canary", () -> handleRequest(request));
 
 ### Workflow and tool spans
 
-`GenAISpans.wrap` records a span each time the wrapped code runs, so the model calls it makes appear as its children in the trace. Use an `invoke_workflow` span for an agent turn and an `execute_tool` span for each tool call. Build the options with `WrapOptions.workflow(name)` or `WrapOptions.tool(name)`. `setUser` and `setActivityID` run the span in a Statsig context, like `withStatsigContext`, and `setAttribute` adds your own attributes.
+`GenAISpans.wrap` records a span each time the wrapped code runs, so the model calls it makes appear as its children in the trace. Use an `invoke_workflow` span for an agent turn and an `execute_tool` span for each tool call. Build the options with `WrapOptions.workflow(name)` or `WrapOptions.tool(name)`. `setUser` and `setActivityID` run the span in a Statsig context, like `withStatsigContext`, and `setAttribute` adds your own attributes. On a workflow, `setCaptureTemplateVariables(true)` records the variables of a prompt rendered inside it (see [Rendering prompts](#rendering-prompts)).
 
 ```java
 import static com.statsig.ai.trace.GenAISpans.wrap;

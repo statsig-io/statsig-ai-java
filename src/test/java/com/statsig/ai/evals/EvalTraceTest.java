@@ -201,6 +201,41 @@ public class EvalTraceTest {
   }
 
   @Test
+  public void keepsTheTemplateVariablesOnRecordAndScorerSpans() throws Exception {
+    enqueueOk();
+    Context version =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    EvalResult<String, String, String> result;
+    try (Scope ignored = version.makeCurrent()) {
+      result =
+          local(
+                  Eval.builder("template-variables", Arrays.asList(EvalDataRecord.of("Hi", "Hi")))
+                      .task(
+                          (input, hooks) -> {
+                            // What PromptVersion.getPromptMessages records when it renders.
+                            StatsigContextUtils.recordPromptTemplateVariables(
+                                "version-3", Collections.singletonMap("input", input));
+                            return input;
+                          })
+                      .scorer(args -> args.getOutput().equals(args.getExpected())))
+              .build()
+              .run();
+    }
+
+    AttributeKey<String> variables =
+        AttributeKey.stringKey("statsig.llm.prompt_template_variables");
+    EvalResultRecord<String, String, String> record = result.getResults().get(0);
+    List<SpanData> spans = exporter.getFinishedSpanItems();
+    SpanData recordSpan = spanWithID(spans, record.getSpanID());
+    assertEquals("{\"input\":\"Hi\"}", recordSpan.getAttributes().get(variables));
+    SpanData scorer = spanWithAttribute(spans, EVAL_SCORER_NAME, "Grader");
+    assertEquals(recordSpan.getSpanId(), scorer.getParentSpanId());
+    assertEquals("{\"input\":\"Hi\"}", scorer.getAttributes().get(variables));
+  }
+
+  @Test
   public void parentsAnAsyncTasksModelCallAndAnAsyncScorerUnderTheRecordSpan() throws Exception {
     enqueueOk();
 

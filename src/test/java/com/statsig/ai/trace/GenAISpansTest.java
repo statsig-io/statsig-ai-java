@@ -540,7 +540,7 @@ public class GenAISpansTest {
 
     try (Scope ignored = ctx.makeCurrent()) {
       startWorkflow(
-          "agent-turn",
+          WrapOptions.workflow("agent-turn").setCaptureTemplateVariables(true).build(),
           () -> {
             // What PromptVersion.getPromptMessages records when the version renders its prompt.
             StatsigContextUtils.recordPromptTemplateVariables(
@@ -559,6 +559,84 @@ public class GenAISpansTest {
     assertNull(span("execute_tool").getAttributes().get(variables));
     assertFalse(
         event("execute_tool").metadata.containsKey("statsig.llm.prompt_template_variables"));
+  }
+
+  @Test
+  public void workflowSpansLeaveTheTemplateVariablesOffByDefault() {
+    Context ctx =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    try (Scope ignored = ctx.makeCurrent()) {
+      startWorkflow("agent-turn", () -> renderTemplate("Hi"));
+    }
+
+    assertTemplateVariablesOff("invoke_workflow");
+  }
+
+  @Test
+  public void workflowSpansLeaveTheTemplateVariablesOffWhenCaptureIsFalse() {
+    Context ctx =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    try (Scope ignored = ctx.makeCurrent()) {
+      wrap(
+              WrapOptions.workflow("agent-turn").setCaptureTemplateVariables(false).build(),
+              () -> renderTemplate("Hi"))
+          .get();
+    }
+
+    assertTemplateVariablesOff("invoke_workflow");
+  }
+
+  @Test
+  public void wrapWorkflowSpansRecordTheTemplateVariablesOnOptIn() {
+    Context ctx =
+        StatsigContextUtils.withPromptVersion(
+            Context.current(), "support_agent", "Version 3", "version-3");
+
+    try (Scope ignored = ctx.makeCurrent()) {
+      wrap(
+              WrapOptions.workflow("agent-turn").setCaptureTemplateVariables(true).build(),
+              () -> renderTemplate("Hi"))
+          .get();
+    }
+
+    assertEquals(
+        "{\"input\":\"Hi\"}",
+        span("invoke_workflow")
+            .getAttributes()
+            .get(AttributeKey.stringKey("statsig.llm.prompt_template_variables")));
+    assertEquals(
+        "{\"input\":\"Hi\"}",
+        event("invoke_workflow").metadata.get("statsig.llm.prompt_template_variables"));
+  }
+
+  @Test
+  public void captureTemplateVariablesIsOffByDefault() {
+    assertFalse(WrapOptions.workflow("agent-turn").build().getCaptureTemplateVariables());
+    assertFalse(WrapOptions.tool("lookup").build().getCaptureTemplateVariables());
+    assertTrue(
+        WrapOptions.workflow("agent-turn")
+            .setCaptureTemplateVariables(true)
+            .build()
+            .getCaptureTemplateVariables());
+  }
+
+  // What PromptVersion.getPromptMessages records when the version renders its prompt.
+  private static String renderTemplate(String input) {
+    StatsigContextUtils.recordPromptTemplateVariables(
+        "version-3", Collections.singletonMap("input", input));
+    return "ok";
+  }
+
+  private void assertTemplateVariablesOff(String spanName) {
+    Attributes attributes = span(spanName).getAttributes();
+    assertEquals("version-3", attributes.get(PROMPT_VERSION_ID));
+    assertNull(attributes.get(AttributeKey.stringKey("statsig.llm.prompt_template_variables")));
+    assertEquals("version-3", event(spanName).metadata.get("statsig.llm.prompt_version_id"));
+    assertFalse(event(spanName).metadata.containsKey("statsig.llm.prompt_template_variables"));
   }
 
   // ----------------------------------------------------------------------

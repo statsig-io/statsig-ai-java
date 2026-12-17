@@ -26,6 +26,7 @@ public final class WrapOptions {
   private final Map<String, Object> attributes;
   private final StatsigUser user;
   private final String activityID;
+  private final boolean captureTemplateVariables;
 
   private WrapOptions(Builder<?> builder) {
     this.type = builder.type;
@@ -35,6 +36,7 @@ public final class WrapOptions {
         Collections.unmodifiableMap(new LinkedHashMap<String, Object>(builder.attributes));
     this.user = builder.user;
     this.activityID = builder.activityID;
+    this.captureTemplateVariables = builder.captureTemplateVariables;
   }
 
   /**
@@ -82,6 +84,14 @@ public final class WrapOptions {
   }
 
   /**
+   * Whether a workflow span records the prompt template variables rendered inside it. False unless
+   * set with {@link WorkflowBuilder#setCaptureTemplateVariables(boolean)}. Always false for a tool.
+   */
+  public boolean getCaptureTemplateVariables() {
+    return captureTemplateVariables;
+  }
+
+  /**
    * Builds {@link WrapOptions}. Get one from {@link WrapOptions#workflow(String)} or {@link
    * WrapOptions#tool(String)}.
    */
@@ -92,6 +102,7 @@ public final class WrapOptions {
     private StatsigUser user;
     private String activityID;
     String toolType;
+    boolean captureTemplateVariables;
 
     Builder(Type type, String name) {
       this.type = type;
@@ -158,6 +169,17 @@ public final class WrapOptions {
   public static final class WorkflowBuilder extends Builder<WorkflowBuilder> {
     private WorkflowBuilder(String name) {
       super(Type.WORKFLOW, name);
+    }
+
+    /**
+     * Records the variables of a prompt rendered inside the span with {@code
+     * PromptVersion.getPromptMessages}, as {@code statsig.llm.prompt_template_variables} on the
+     * span and its {@code statsig::gen_ai} event. Off by default: the variables usually hold
+     * end-user input, and model call spans only record them when input message capture is on.
+     */
+    public WorkflowBuilder setCaptureTemplateVariables(boolean captureTemplateVariables) {
+      this.captureTemplateVariables = captureTemplateVariables;
+      return this;
     }
 
     @Override
