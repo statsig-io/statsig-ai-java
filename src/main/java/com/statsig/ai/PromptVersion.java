@@ -1,5 +1,6 @@
 package com.statsig.ai;
 
+import com.samskivert.mustache.BasicCollector;
 import com.samskivert.mustache.Mustache;
 import com.statsig.DynamicConfig;
 import com.statsig.ai.trace.StatsigContextUtils;
@@ -8,17 +9,19 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class PromptVersion {
   // Like mustache.js in the Node SDK with escaping turned off: values aren't HTML-escaped, a
   // missing or null variable renders as an empty string, and empty strings and zero are falsy in
-  // sections.
+  // sections. Templates read only map keys and list or array indexes (see PlainDataCollector).
   private static final Mustache.Compiler TEMPLATES =
       Mustache.compiler()
           .escapeHTML(false)
           .defaultValue("")
           .emptyStringIsFalse(true)
-          .zeroIsFalse(true);
+          .zeroIsFalse(true)
+          .withCollector(new PlainDataCollector());
 
   private final Map<String, Object> values;
   private final String name;
@@ -181,6 +184,9 @@ public class PromptVersion {
    * Renders the version's prompt messages with {@code params} as Mustache template variables, like
    * the Node SDK. Values aren't HTML-escaped, sections and loops work, and a missing variable
    * renders as an empty string. A version without messages renders one empty system message.
+   * Variables should be strings, numbers, booleans, maps and lists: templates read map keys and
+   * list or array indexes, but not the fields or methods of other objects, so a tag that names a
+   * member of such an object renders as an empty string.
    *
    * <p>Inside {@link Prompt#withVersion} or {@link Prompt#withLive} for this version, the variables
    * can be recorded as {@code statsig.llm.prompt_template_variables}. They usually hold end-user
@@ -216,6 +222,18 @@ public class PromptVersion {
   // ------------------------------------------------------------
   // Private methods
   // ------------------------------------------------------------
+
+  /**
+   * Resolves template names against plain data only: map keys, list and array indexes, and loops
+   * over lists, arrays and iterables. Unlike jmustache's default collector, it doesn't read fields
+   * or call methods of other objects.
+   */
+  private static final class PlainDataCollector extends BasicCollector {
+    @Override
+    public <K, V> Map<K, V> createFetcherCache() {
+      return new ConcurrentHashMap<K, V>();
+    }
+  }
 
   private static List<?> toList(Object value) {
     if (value instanceof List) {
