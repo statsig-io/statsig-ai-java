@@ -5,8 +5,7 @@ import java.util.function.Function;
 /**
  * The service name, service version and environment tracing was set up with, as in the Node SDK's
  * {@code otel/resources.ts}. {@code Otel.initialize} records them on the tracer provider's
- * resource, and {@code statsig::gen_ai} events record them as the {@code service}, {@code version}
- * and {@code environment} custom IDs of the event user.
+ * resource.
  */
 public final class StatsigResourceAttributes {
   static final String ENV_OTEL_SERVICE_NAME = "OTEL_SERVICE_NAME";

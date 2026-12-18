@@ -125,9 +125,8 @@ public final class WrapOptions {
     abstract B self();
 
     /**
-     * Sets custom attributes for the span and its {@code statsig::gen_ai} event, replacing any set
-     * earlier. Strings, booleans, numbers, lists and arrays are recorded as they are, and other
-     * values as JSON.
+     * Sets custom attributes for the span, replacing any set earlier. Strings, booleans, numbers,
+     * lists and arrays are recorded as they are, and other values as JSON.
      */
     public B setAttributes(Map<String, ?> attributes) {
       this.attributes.clear();
@@ -175,10 +174,9 @@ public final class WrapOptions {
 
     /**
      * Sets whether the span records the message and stack trace of an exception its code throws: as
-     * the status description, in the span's {@code exception} event, and as {@code
-     * exception.message} and {@code span.status_message} on its {@code statsig::gen_ai} event.
-     * Exception messages can hold end-user input or identifiers, so when this isn't set the span
-     * records only {@code exception.type}.
+     * the status description and in the span's {@code exception} event. Exception messages can hold
+     * end-user input or identifiers, so when this isn't set the span records only {@code
+     * exception.type}.
      */
     public B setCaptureExceptionDetails(boolean captureExceptionDetails) {
       this.captureExceptionDetails = captureExceptionDetails;
@@ -199,10 +197,10 @@ public final class WrapOptions {
     /**
      * Sets whether the span records the variables of a prompt rendered inside it with {@code
      * PromptVersion.getPromptMessages}, as {@code statsig.llm.prompt_template_variables} on the
-     * span and its {@code statsig::gen_ai} event. The variables usually hold end-user input, so
-     * when this isn't set they follow input capture: the span records them only if a wrapped model
-     * call inside it has input message capture on ({@code captureAll} or {@code
-     * captureInputMessages}). True or false overrides that.
+     * span. The variables usually hold end-user input, so when this isn't set they follow input
+     * capture: the span records them only if a wrapped model call inside it has input message
+     * capture on ({@code captureAll} or {@code captureInputMessages}). True or false overrides
+     * that.
      */
     public WorkflowBuilder setCaptureTemplateVariables(boolean captureTemplateVariables) {
       this.captureTemplateVariables = captureTemplateVariables;

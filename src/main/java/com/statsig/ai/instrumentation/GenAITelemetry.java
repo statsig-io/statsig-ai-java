@@ -30,23 +30,10 @@ import java.util.concurrent.CompletionException;
 public final class GenAITelemetry {
   private final String instrumentationName;
   private final OpenAIWrapperConfig config;
-  private final SpanTelemetry.SpanEventLogger eventLogger;
 
   public GenAITelemetry(String instrumentationName, OpenAIWrapperConfig config) {
-    this(instrumentationName, config, SpanTelemetry.statsigEventLogger());
-  }
-
-  /**
-   * Like {@link #GenAITelemetry(String, OpenAIWrapperConfig)}, logging each span's {@code
-   * statsig::gen_ai} event with {@code eventLogger}.
-   */
-  public GenAITelemetry(
-      String instrumentationName,
-      OpenAIWrapperConfig config,
-      SpanTelemetry.SpanEventLogger eventLogger) {
     this.instrumentationName = instrumentationName;
     this.config = config == null ? OpenAIWrapperConfig.builder().build() : config;
-    this.eventLogger = eventLogger;
   }
 
   public GenAICaptureOptions getCaptureOptions() {
@@ -89,11 +76,7 @@ public final class GenAITelemetry {
         tracer.spanBuilder(spanName).setParent(ctx).setSpanKind(SpanKind.CLIENT).startSpan();
     SpanTelemetry telemetry =
         new SpanTelemetry(
-            span,
-            spanName,
-            config.getMaxJsonChars(),
-            eventLogger,
-            config.getCaptureOptions().captureExceptionDetails());
+            span, config.getMaxJsonChars(), config.getCaptureOptions().captureExceptionDetails());
     telemetry.setAttributes(attributes);
     return new GenAISpan(telemetry, span.storeInContext(ctx));
   }

@@ -53,8 +53,7 @@ public final class GenAICaptureOptions {
 
   /**
    * Whether a failed call's span records the exception's message and stack trace: as the status
-   * description, in the span's {@code exception} event, and as {@code exception.message} and {@code
-   * span.status_message} on its {@code statsig::gen_ai} event. Otherwise it records only {@code
+   * description and in the span's {@code exception} event. Otherwise it records only {@code
    * exception.type}. A provider's error message can quote the request, so this is off unless you
    * set it or {@code captureAll}.
    */

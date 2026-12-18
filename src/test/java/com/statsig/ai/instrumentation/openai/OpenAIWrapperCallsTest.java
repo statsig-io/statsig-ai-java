@@ -58,7 +58,6 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Spliterators;
 import java.util.concurrent.CompletableFuture;
@@ -77,7 +76,6 @@ public class OpenAIWrapperCallsTest {
 
   private InMemorySpanExporter spanExporter;
   private SdkTracerProvider tracerProvider;
-  private List<Map<String, String>> events;
   private GenAITelemetry telemetry;
 
   @Before
@@ -89,14 +87,12 @@ public class OpenAIWrapperCallsTest {
             .build();
     resetOtelSingleton();
     OtelSingleton.instantiate(tracerProvider);
-    events = new ArrayList<Map<String, String>>();
     telemetry =
         new GenAITelemetry(
             "test",
             OpenAIWrapperConfig.builder()
                 .setCaptureOptions(GenAICaptureOptions.builder().captureAll(true).build())
-                .build(),
-            (user, name, metadata) -> events.add(metadata));
+                .build());
   }
 
   @After
@@ -154,7 +150,6 @@ public class OpenAIWrapperCallsTest {
             + "{'type':'tool_call','id':'call_3','name':'get_gate','arguments':{'id':'checkout'}}],"
             + "'finish_reason':'tool_call'}]",
         attrs.get(AttributeKey.stringKey("gen_ai.output.messages")));
-    assertEquals("true", events.get(0).get("gen_ai.request.stream"));
   }
 
   @Test
@@ -200,7 +195,7 @@ public class OpenAIWrapperCallsTest {
     }
 
     // captureAll includes the exception's message and stack trace.
-    assertExceptionDetails(onlySpan(), events.get(0), error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -210,8 +205,7 @@ public class OpenAIWrapperCallsTest {
         new FakeStream<ChatCompletionChunk>(chunks(ChatCompletionChunk.class, CHAT_STREAM_CHUNKS));
     stream.failAfter = 1;
     when(completions.createStreaming(any(ChatCompletionCreateParams.class))).thenReturn(stream);
-    GenAITelemetry defaults =
-        new GenAITelemetry("test", null, (user, name, metadata) -> events.add(metadata));
+    GenAITelemetry defaults = new GenAITelemetry("test", null);
     OpenAIClient wrapped = OpenAIWrapper.wrap(clientWithChat(completions), defaults);
 
     IllegalStateException error = null;
@@ -223,7 +217,7 @@ public class OpenAIWrapperCallsTest {
       error = e;
     }
 
-    assertOnlyTheExceptionType(onlySpan(), events.get(0), error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   // ----------------------------------------------------------------------
@@ -275,7 +269,7 @@ public class OpenAIWrapperCallsTest {
       assertSame(error, e.getCause());
     }
     // captureAll includes the exception's message and stack trace.
-    assertExceptionDetails(onlySpan(), events.get(0), error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -398,7 +392,6 @@ public class OpenAIWrapperCallsTest {
         "[\"float\"]", attrs.get(AttributeKey.stringKey("gen_ai.request.encoding_formats")));
     assertEquals(Long.valueOf(2), attrs.get(AttributeKey.longKey("gen_ai.usage.input_tokens")));
     assertNull(attrs.get(AttributeKey.stringKey("gen_ai.output.messages")));
-    assertEquals("embeddings", events.get(0).get("gen_ai.operation.name"));
   }
 
   @Test
@@ -460,7 +453,6 @@ public class OpenAIWrapperCallsTest {
 
     SpanData span = onlySpan();
     assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("ERROR", events.get(0).get("span.status_code"));
   }
 
   // ----------------------------------------------------------------------

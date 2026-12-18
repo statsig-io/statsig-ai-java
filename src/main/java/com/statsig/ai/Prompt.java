@@ -63,10 +63,9 @@ public class Prompt {
 
   /**
    * Runs {@code body} with {@code version} active, and returns its result. OpenAI model call spans
-   * started inside it, and their {@code statsig::gen_ai} events, get {@code
-   * statsig.llm.prompt_name}, {@code statsig.llm.prompt_version} and {@code
-   * statsig.llm.prompt_version_id}, which Statsig uses to attribute online eval grades to the
-   * version. It also puts this prompt's user in context, like {@link
+   * started inside it get {@code statsig.llm.prompt_name}, {@code statsig.llm.prompt_version} and
+   * {@code statsig.llm.prompt_version_id}, which Statsig uses to attribute online eval grades to
+   * the version. It also puts this prompt's user in context, like {@link
    * StatsigContextUtils#withStatsigUserContext(StatsigUser, Supplier)}.
    *
    * <p>Use it with a candidate from {@link #getCandidates()}. An inner version replaces an outer

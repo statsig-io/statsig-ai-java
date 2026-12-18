@@ -214,6 +214,10 @@ public final class StatsigAI {
    *
    * <p>The grade is joined to a trace through {@code trace_id} / {@code span_id}: those set on
    * {@code evalGradeData} win, otherwise the active span's IDs are used.
+   *
+   * <p>The event is logged through the Statsig SDK. It isn't a span, so an OpenTelemetry collector
+   * doesn't see it. The reasoning and every metadata entry on {@code evalGradeData} are sent
+   * exactly as given: leave out text you don't want stored in Statsig.
    */
   public void logEvalGrade(
       StatsigUser user,

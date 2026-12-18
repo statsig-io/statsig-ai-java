@@ -1503,6 +1503,119 @@ public class EvalTest {
     assertEquals("golden set", takeBody().get("dataset").asText());
   }
 
+  // ----------------------------------------------------------------------
+  // sendContent
+  // ----------------------------------------------------------------------
+
+  @Test
+  public void sendsOnlyScoresAndIDsWhenSendContentIsFalse() throws Exception {
+    enqueueOk();
+
+    EvalResult<String, String, String> result =
+        local(secretEval())
+            .dataset("golden")
+            .parameter("model", "gpt-test")
+            .summaryScores(results -> Collections.singletonMap("passRate", 0.5))
+            .evalRunName("scores only")
+            .sendContent(false)
+            .build()
+            .run();
+
+    String rawBody = takeRequest().getBody().readUtf8();
+    assertFalse(rawBody, rawBody.contains("secret"));
+    assertFalse(rawBody, rawBody.contains("invoice"));
+    assertEquals(
+        json(
+            "{'results':["
+                + "{'input':'','output':'','category':['billing'],'rowID':'row-0','error':false,"
+                + "'latencyMs':250,'inputTokens':12,'outputTokens':3,"
+                + "'scores':{'Grader':{'score':1.0}}},"
+                + "{'input':'','output':'','category':'billing','rowID':'row-1','error':true,"
+                + "'scores':{'Grader':{'score':0.0}}}],"
+                + "'name':'scores only','dataset':'golden','summaryScores':{'passRate':0.5},"
+                + "'parameters':{'model':'gpt-test'}}"),
+        JSON.readTree(rawBody));
+
+    // The caller still gets everything back.
+    assertTrue(result.isError());
+    assertEquals(Collections.singletonMap("passRate", 0.5), result.getSummaryScores());
+    EvalResultRecord<String, String, String> first = result.getResults().get(0);
+    assertEquals("What is my invoice total? secret input", first.getInput());
+    assertEquals("secret expected", first.getExpected());
+    assertEquals("secret output", first.getOutput());
+    assertEquals(Collections.singletonList("billing"), first.getCategories());
+    assertEquals("row-0", first.getRowID());
+    assertEquals(Collections.singletonMap("Grader", 1.0), first.getScores());
+    assertEquals(Long.valueOf(250), first.getLatencyMs());
+    assertEquals(Long.valueOf(12), first.getInputTokens());
+    assertEquals(Long.valueOf(3), first.getOutputTokens());
+    EvalResultRecord<String, String, String> failed = result.getResults().get(1);
+    assertTrue(failed.isError());
+    assertEquals("Boom secret input", failed.getInput());
+    assertEquals("secret expected 2", failed.getExpected());
+  }
+
+  @Test
+  public void sendsContentWhenSendContentIsNotSet() throws Exception {
+    assertSendsContent(local(secretEval()));
+  }
+
+  @Test
+  public void sendsContentWhenSendContentIsTrue() throws Exception {
+    assertSendsContent(local(secretEval()).sendContent(true));
+  }
+
+  private void assertSendsContent(Eval.Builder<String, String, String> builder) throws Exception {
+    enqueueOk();
+
+    builder.build().run();
+
+    JsonNode sent = takeBody().get("results");
+    assertEquals(
+        json(
+            "{'input':'What is my invoice total? secret input','output':'secret output',"
+                + "'expected':'secret expected','category':['billing'],'rowID':'row-0',"
+                + "'error':false,'latencyMs':250,'inputTokens':12,'outputTokens':3,"
+                + "'scores':{'Grader':{'score':1.0,'metadata':{'reasoning':'secret reasoning'}}}}"),
+        sent.get(0));
+    assertEquals(
+        json(
+            "{'input':'Boom secret input','output':'[Error]','expected':'secret expected 2',"
+                + "'category':'billing','rowID':'row-1','error':true,"
+                + "'scores':{'Grader':{'score':0.0}}}"),
+        sent.get(1));
+  }
+
+  // An eval whose input, expected value, output, scorer metadata and error message hold secrets.
+  // The first record's task takes 250 ms and reports tokens, and the second one's throws.
+  private static Eval.Builder<String, String, String> secretEval() {
+    AtomicLong now = new AtomicLong(1_000_000_000L);
+    return Eval.builder(
+            "content eval",
+            Arrays.asList(
+                EvalDataRecord.of(
+                        "What is my invoice total? secret input",
+                        "secret expected",
+                        Collections.singletonList("billing"))
+                    .withRowID("row-0"),
+                EvalDataRecord.of("Boom secret input", "secret expected 2", "billing")
+                    .withRowID("row-1")))
+        .task(
+            (input, hooks) -> {
+              if (input.startsWith("Boom")) {
+                throw new IllegalStateException("secret error");
+              }
+              hooks.reportTokens(12, 3);
+              now.addAndGet(250_400_000L);
+              return "secret output";
+            })
+        .scorer(
+            args ->
+                ScoreWithMetadata.of(
+                    1.0, Collections.singletonMap("reasoning", "secret reasoning")))
+        .nanoTime(now::get);
+  }
+
   private static String greet(String input, EvalHooks hooks) {
     return "Hello " + input;
   }

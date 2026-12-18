@@ -31,10 +31,8 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
@@ -166,7 +164,6 @@ public class OpenAIWrapperTelemetryTest {
     when(client.chat()).thenReturn(chatService);
     when(chatService.completions()).thenReturn(completions);
     when(completions.create(params)).thenReturn(response);
-    List<Map<String, String>> events = new ArrayList<Map<String, String>>();
     OpenAIClient wrapped =
         OpenAIWrapper.wrap(
             client,
@@ -174,8 +171,7 @@ public class OpenAIWrapperTelemetryTest {
                 "test",
                 OpenAIWrapperConfig.builder()
                     .setCaptureOptions(GenAICaptureOptions.builder().captureAll(true).build())
-                    .build(),
-                (user, name, metadata) -> events.add(metadata)));
+                    .build()));
 
     Context ctx =
         StatsigContextUtils.withPromptVersion(
@@ -226,13 +222,6 @@ public class OpenAIWrapperTelemetryTest {
     assertEquals(
         Long.valueOf(input.length()), attrs.get(AttributeKey.longKey("gen_ai.input.messages_len")));
     assertNotNull(attrs.get(AttributeKey.longKey("statsig.gen_ai.server.time_to_first_token_ms")));
-
-    assertEquals(1, events.size());
-    Map<String, String> metadata = events.get(0);
-    assertEquals("chat gpt-test", metadata.get("span.name"));
-    assertEquals(input, metadata.get("gen_ai.input.messages"));
-    assertEquals("17", metadata.get("statsig.gen_ai.usage.total_tokens"));
-    assertNotNull(metadata.get("duration"));
   }
 
   @Test

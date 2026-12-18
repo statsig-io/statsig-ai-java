@@ -51,15 +51,20 @@ String systemMessage = prompt.getLive().getWorkflowBody().get("value").toString(
 
 `newShared` keeps an existing shared instance: a second call logs a warning and returns an invalid instance that makes no network calls. To create another shared instance, call `StatsigAI.removeSharedInstance()` first. It doesn't shut the old instance down.
 
-### Logging evaluation grades
+### Logging grades from your code
+
+`logEvalGrade(user, promptVersion, score, graderName, data)` logs a grade as a `statsig::eval_result` event through the Statsig SDK, not as a span, so an OpenTelemetry collector doesn't see it. It sends the `AIEvalGradeData`'s reasoning and every metadata entry exactly as you set them. Leave out text you don't want stored in Statsig, such as a judge's reasoning that quotes the user's message.
 
 ```java
+AIEvalGradeData data = new AIEvalGradeData("session-123");
+data.setMetadata(Collections.singletonMap("judge_model", "gpt-5-mini"));
+
 ai.logEvalGrade(
     user,
     prompt.getLive(),
     /* score */ 0.9,
     /* grader */ "auto_rater",
-    new AIEvalGradeData("session-123"));
+    data);
 ```
 
 ### Agent configs
@@ -160,9 +165,11 @@ OpenAIClient wrapped =
             .build());
 ```
 
-When a call throws, its span is marked ERROR, gets an `exception` event, and records `exception.type` (the exception's class) on the span event and its `statsig::gen_ai` event. Exception messages can hold user input too: a provider's error can quote the request. So by default that's all: the status has no description, and the span records no message or stack trace. With `captureExceptionDetails` (or `captureAll`) on, the status description is the exception's message, the `exception` event also holds `exception.message` and `exception.stacktrace`, and the `statsig::gen_ai` event gets `exception.message` and `span.status_message`. Workflow and tool spans have their own option, `setCaptureExceptionDetails` (see [Workflow and tool spans](#workflow-and-tool-spans)).
+When a call throws, its span is marked ERROR and gets an `exception` event that records `exception.type` (the exception's class). Exception messages can hold user input too: a provider's error can quote the request. So by default that's all: the status has no description, and the span records no message or stack trace. With `captureExceptionDetails` (or `captureAll`) on, the status description is the exception's message, and the `exception` event also holds `exception.message` and `exception.stacktrace`. Workflow and tool spans have their own option, `setCaptureExceptionDetails` (see [Workflow and tool spans](#workflow-and-tool-spans)).
 
 `setCustomAttributes` adds your own attributes to every model call span; the wrapper's attributes win when a key is the same. JSON attributes, such as the messages, are truncated after `setMaxJsonChars` characters (40,000 by default), and `<key>_len` records each one's full length.
+
+Model call spans and `GenAISpans` spans reach Statsig only as OpenTelemetry spans, through the exporter that `Otel.initialize` sets up. If you send them through your own OpenTelemetry collector (see [Tracing](#tracing)), the collector can remove or mask message content before Statsig receives it. Earlier versions also logged a `statsig::gen_ai` event through the Statsig SDK for every span, with the span's attributes. That event is no longer logged.
 
 ### Anthropic
 
@@ -180,7 +187,7 @@ AnthropicClient anthropic = AnthropicWrapper.wrap(AnthropicOkHttpClient.fromEnv(
 
 ### Tagging calls with a prompt version
 
-Run the code that sends a prompt inside `prompt.withLive(...)`, or `prompt.withVersion(version, ...)` for a Candidate. Model call spans from `OpenAIWrapper` inside it, and their `statsig::gen_ai` events, get `statsig.llm.prompt_name`, `statsig.llm.prompt_version` and `statsig.llm.prompt_version_id`, which Statsig uses to attribute online eval grades to a version. Both also put the prompt's user in context, like `withStatsigUserContext`.
+Run the code that sends a prompt inside `prompt.withLive(...)`, or `prompt.withVersion(version, ...)` for a Candidate. Model call spans from `OpenAIWrapper` inside it get `statsig.llm.prompt_name`, `statsig.llm.prompt_version` and `statsig.llm.prompt_version_id`, which Statsig uses to attribute online eval grades to a version. Both also put the prompt's user in context, like `withStatsigUserContext`.
 
 ```java
 import com.openai.models.chat.completions.ChatCompletion;
@@ -277,14 +284,15 @@ Otel.initialize(
         .build());
 ```
 
-- `setServiceName` and `setVersion` are recorded on the tracer provider's resource as `service.name` and `service.version`, and on each `statsig::gen_ai` event as the `service` and `version` custom IDs. Without a service name, the `OTEL_SERVICE_NAME` environment variable is used, then `SERVICE_NAME`.
+- `setServiceName` and `setVersion` are recorded on the tracer provider's resource as `service.name` and `service.version`. Without a service name, the `OTEL_SERVICE_NAME` environment variable is used, then `SERVICE_NAME`.
 - The tracer provider isn't registered as the global OpenTelemetry, so it doesn't replace your app's own. To export spans from other instrumentation that uses `GlobalOpenTelemetry` too, call `setEnableGlobalTraceProviderRegistration(true)`.
+- To export to your own OpenTelemetry collector instead of straight to Statsig, pass its address as the second argument: `new StatsigOTLPTraceExporterOptions("your-server-sdk-key", "https://otel-collector.internal:4318")`. `/v1/traces` is appended to it. The collector can then remove or mask span attributes, such as message content, before it forwards the spans to Statsig.
 
 The context helpers below are static methods on `com.statsig.ai.trace.StatsigContextUtils`. Each one runs a `Supplier` and returns its result, or runs a `Runnable`. The overloads that take a `Context` return the new context instead, for code that manages its own scopes.
 
 ### Statsig context
 
-Run code inside `withStatsigContext(user, activityID, ...)` to attribute the model calls it makes. Model call spans from `OpenAIWrapper`, and their `statsig::gen_ai` events, get `statsig.user_id` and `statsig.custom_ids` (the user's custom IDs as JSON). The activity ID is added to the custom IDs as `statsig.activity_id`. Pass a null user when there's only an activity ID.
+Run code inside `withStatsigContext(user, activityID, ...)` to attribute the model calls it makes. Model call spans from `OpenAIWrapper` get `statsig.user_id` and `statsig.custom_ids` (the user's custom IDs as JSON). The activity ID is added to the custom IDs as `statsig.activity_id`. Pass a null user when there's only an activity ID.
 
 ```java
 import static com.statsig.ai.trace.StatsigContextUtils.withStatsigContext;
@@ -335,7 +343,7 @@ Supplier<ChatCompletion> supportTurn =
 ChatCompletion completion = prompt.withLive(supportTurn);
 ```
 
-`wrap` takes a `Supplier`, `Function` or `Runnable` and returns the same type. `wrapCallable` takes a `Callable` and re-throws its checked exceptions unchanged. Each call records one span with `statsig.span.type=gen_ai`, `statsig.span.gen_ai.type` (`workflow` or `tool`), the name as `statsig.gen_ai.workflow.name` or `statsig.gen_ai.tool.name`, and the tool type as `gen_ai.tool.type`. Like model call spans, it gets the user, environment and prompt version from the context, and logs a `statsig::gen_ai` event. A span whose code throws is marked ERROR, and the exception is re-thrown. Like a model call span, it records only `exception.type` unless you set `setCaptureExceptionDetails(true)`: your exceptions' messages can hold end-user input or identifiers (see [Capturing message content](#capturing-message-content) for what each records). When the code returns a `CompletableFuture`, the span ends when the future completes, and `wrap` returns a future that completes with the same result after the span has ended, so you can `join()` it and then flush. Other `CompletionStage` types are returned as they are.
+`wrap` takes a `Supplier`, `Function` or `Runnable` and returns the same type. `wrapCallable` takes a `Callable` and re-throws its checked exceptions unchanged. Each call records one span with `statsig.span.type=gen_ai`, `statsig.span.gen_ai.type` (`workflow` or `tool`), the name as `statsig.gen_ai.workflow.name` or `statsig.gen_ai.tool.name`, and the tool type as `gen_ai.tool.type`. Like model call spans, it gets the user, environment and prompt version from the context. A span whose code throws is marked ERROR, and the exception is re-thrown. Like a model call span, it records only `exception.type` unless you set `setCaptureExceptionDetails(true)`: your exceptions' messages can hold end-user input or identifiers (see [Capturing message content](#capturing-message-content) for what each records). When the code returns a `CompletableFuture`, the span ends when the future completes, and `wrap` returns a future that completes with the same result after the span has ended, so you can `join()` it and then flush. Other `CompletionStage` types are returned as they are.
 
 `startWorkflow` runs its body right away in a workflow span, and returns the result. `startWorkflowCallable` does the same for a `Callable`.
 
@@ -463,6 +471,7 @@ for (EvalResultRecord<String, String, String> record : result.getResults()) {
 - Records run concurrently, and so do a record's scorers. Each run uses a pool of min(32, processors + 4) threads unless you pass `executor(...)`.
 - `summaryScores(results -> ...)` adds run-level scores, such as a pass rate.
 - Inputs, outputs, expected values, parameters and metadata values that aren't strings are sent as JSON. If the results can't be sent, `run()` logs a warning and still returns them.
+- `sendContent(false)` sends only scores and IDs, without the inputs, outputs, expected values and scorer metadata. See [Sending only scores](#sending-only-scores).
 
 ### Eval traces
 
@@ -522,6 +531,27 @@ Eval.builder(
 
 - The rows load when the eval runs, with the eval's API key. If they can't be loaded, `run()` throws and `runAsync()` completes exceptionally.
 - To send your own records for a dataset instead, call `dataset(name)` and give each record the ID of its dataset row with `withRowID(...)`. When the eval names a dataset, every record needs a different row ID, or the run fails before any task runs.
+
+## Sending only scores
+
+`Eval` sends each record's input, output and expected value with its scores, plus the metadata your scorers return, so the run page can show them. Call `sendContent(false)` to send only scores and IDs. Input and output are then sent as empty strings, and expected values and scorer metadata are left out. `run()` still returns the full results.
+
+```java
+Eval.builder(
+        "support_bot_quality",
+        StatsigDataset.of(
+            "support_cases",
+            row ->
+                EvalDataRecord.of(
+                    row.getColumns().get("question"), row.getColumns().get("answer"))))
+    .task((input, hooks) -> answer(input))
+    .scorer(args -> args.getOutput().equals(args.getExpected()))
+    .sendContent(false)
+    .build()
+    .run();
+```
+
+Scores, categories, row IDs, trace and span IDs, latency, token counts, the error flag, the run name, the dataset, parameters and summary scores are still sent. The run page still shows scores, category groups and latency, and two runs sent this way on the same dataset still compare row by row. A run sent without content doesn't line up row by row with one sent with content, because rows are matched on their input and expected value. With tracing initialized, record and scorer spans still go through your OpenTelemetry pipeline, where your collector can scrub them.
 
 ## Development
 

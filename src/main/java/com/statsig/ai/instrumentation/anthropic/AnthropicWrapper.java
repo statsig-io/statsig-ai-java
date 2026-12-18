@@ -51,7 +51,7 @@ public final class AnthropicWrapper {
     return wrap(client, new GenAITelemetry(AnthropicAttributes.INSTRUMENTATION_NAME, config));
   }
 
-  // Tests pass a GenAITelemetry that reads the statsig::gen_ai events.
+  // Tests pass their own GenAITelemetry.
   static AnthropicClient wrap(AnthropicClient client, GenAITelemetry telemetry) {
     Objects.requireNonNull(client, "client");
     return AnthropicServiceHandler.wrap(AnthropicClient.class, client, "", telemetry);
