@@ -1,5 +1,7 @@
 package com.statsig.ai.instrumentation;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.assertExceptionDetails;
+import static com.statsig.ai.testutil.ExceptionAssertions.assertOnlyTheExceptionType;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -9,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import com.statsig.StatsigUser;
+import com.statsig.ai.instrumentation.openai.GenAICaptureOptions;
 import com.statsig.ai.instrumentation.openai.OpenAIWrapperConfig;
 import com.statsig.ai.trace.StatsigContextUtils;
 import com.statsig.ai.trace.StatsigTraceConventions;
@@ -30,6 +33,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
@@ -331,29 +336,94 @@ public class GenAITelemetryTest {
   @Test
   public void failedCallIsMarkedAsAnErrorAndRethrown() {
     IllegalStateException error = new IllegalStateException("rate limited");
-    try {
-      telemetry.trace(
-          "chat gpt-4o",
-          Collections.<String, Object>emptyMap(),
-          () -> {
-            throw error;
-          },
-          value -> Collections.<String, Object>emptyMap());
-      fail("expected the call's exception");
-    } catch (Throwable t) {
-      assertSame(error, t);
-    }
+    traceFailing(error);
 
     SpanData span = spanExporter.getFinishedSpanItems().get(0);
     assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("rate limited", span.getStatus().getDescription());
     assertNull(
         span.getAttributes()
             .get(AttributeKey.longKey("statsig.gen_ai.server.time_to_first_token_ms")));
     Map<String, String> metadata = events.get(0);
     assertEquals("ERROR", metadata.get("span.status_code"));
     assertEquals(IllegalStateException.class.getName(), metadata.get("exception.type"));
-    assertEquals("rate limited", metadata.get("exception.message"));
+  }
+
+  @Test
+  public void failedCallRecordsOnlyTheExceptionTypeByDefault() {
+    // A provider error can quote the request, as this one quotes the user's input.
+    IllegalStateException error =
+        new IllegalStateException("400: invalid prompt 'my card is 4242 4242 4242 4242'");
+    traceFailing(error);
+
+    assertOnlyTheExceptionType(spanExporter.getFinishedSpanItems().get(0), events.get(0), error);
+  }
+
+  @Test
+  public void failedCallRecordsExceptionDetailsWhenCaptured() {
+    telemetry =
+        newTelemetry(
+            OpenAIWrapperConfig.builder()
+                .setCaptureOptions(
+                    GenAICaptureOptions.builder().captureExceptionDetails(true).build())
+                .build());
+    IllegalStateException error =
+        new IllegalStateException("400: invalid prompt 'my card is 4242 4242 4242 4242'");
+    traceFailing(error);
+
+    assertExceptionDetails(spanExporter.getFinishedSpanItems().get(0), events.get(0), error);
+  }
+
+  @Test
+  public void captureAllRecordsExceptionDetails() {
+    telemetry =
+        newTelemetry(
+            OpenAIWrapperConfig.builder()
+                .setCaptureOptions(GenAICaptureOptions.builder().captureAll(true).build())
+                .build());
+    IllegalStateException error = new IllegalStateException("rate limited for ana@example.com");
+    traceFailing(error);
+
+    assertExceptionDetails(spanExporter.getFinishedSpanItems().get(0), events.get(0), error);
+  }
+
+  @Test
+  public void messageCaptureAloneDoesNotRecordExceptionDetails() {
+    telemetry =
+        newTelemetry(
+            OpenAIWrapperConfig.builder()
+                .setCaptureOptions(
+                    GenAICaptureOptions.builder()
+                        .captureInputMessages(true)
+                        .captureOutputMessages(true)
+                        .captureSystemInstructions(true)
+                        .captureToolDefinitions(true)
+                        .build())
+                .build());
+    IllegalStateException error = new IllegalStateException("rate limited for ana@example.com");
+    traceFailing(error);
+
+    assertOnlyTheExceptionType(spanExporter.getFinishedSpanItems().get(0), events.get(0), error);
+  }
+
+  @Test
+  public void failedAsyncCallRecordsOnlyTheExceptionTypeByDefault() throws Throwable {
+    CompletableFuture<String> pending = new CompletableFuture<String>();
+    CompletableFuture<String> result =
+        telemetry.traceAsync(
+            "chat gpt-4o",
+            Collections.<String, Object>emptyMap(),
+            () -> pending,
+            value -> Collections.<String, Object>emptyMap());
+    IllegalStateException error = new IllegalStateException("rate limited for ana@example.com");
+    pending.completeExceptionally(error);
+
+    try {
+      result.join();
+      fail("expected the call's exception");
+    } catch (CompletionException e) {
+      assertSame(error, e.getCause());
+    }
+    assertOnlyTheExceptionType(spanExporter.getFinishedSpanItems().get(0), events.get(0), error);
   }
 
   @Test
@@ -385,6 +455,21 @@ public class GenAITelemetryTest {
           eventUsers.add(user);
           events.add(metadata);
         });
+  }
+
+  private void traceFailing(Throwable error) {
+    try {
+      telemetry.trace(
+          "chat gpt-4o",
+          Collections.<String, Object>emptyMap(),
+          () -> {
+            throw error;
+          },
+          value -> Collections.<String, Object>emptyMap());
+      fail("expected the call's exception");
+    } catch (Throwable t) {
+      assertSame(error, t);
+    }
   }
 
   private String trace(String name) throws Throwable {

@@ -4,6 +4,8 @@ import com.statsig.Statsig;
 import com.statsig.StatsigUser;
 import com.statsig.ai.StatsigAI;
 import com.statsig.ai.trace.singleton.OtelSingleton;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.*;
 import io.opentelemetry.context.Context;
 import java.lang.reflect.Array;
@@ -16,6 +18,10 @@ import java.util.*;
  *
  * <p>Like the Node SDK, strings, booleans and numbers are recorded as they are, and anything else,
  * including lists and arrays, as JSON.
+ *
+ * <p>Exception messages and stack traces can hold user input, so by default a failed span records
+ * only the exception's type. See {@link #SpanTelemetry(Span, String, int, SpanEventLogger,
+ * boolean)}.
  */
 public final class SpanTelemetry {
 
@@ -32,9 +38,14 @@ public final class SpanTelemetry {
   public static final String ATTR_TIME_TO_FIRST_TOKEN_MS =
       "statsig.gen_ai.server.time_to_first_token_ms";
 
+  private static final String EXCEPTION_EVENT_NAME = "exception";
+  private static final AttributeKey<String> EXCEPTION_TYPE =
+      AttributeKey.stringKey("exception.type");
+
   private final Span span;
   private final String spanName;
   private final int maxJsonChars;
+  private final boolean captureExceptionDetails;
   private final long startNano = System.nanoTime();
   private final SpanEventLogger eventLogger;
   // The tracer's service name, version and environment, from Otel.initialize, when the span starts.
@@ -43,10 +54,33 @@ public final class SpanTelemetry {
   private final Map<String, String> metadata = new HashMap<String, String>();
   private boolean ended = false;
 
+  /**
+   * Like {@link #SpanTelemetry(Span, String, int, SpanEventLogger, boolean)}, recording only the
+   * type of an exception.
+   */
   public SpanTelemetry(Span span, String spanName, int maxJsonChars, SpanEventLogger logger) {
+    this(span, spanName, maxJsonChars, logger, false);
+  }
+
+  /**
+   * Wraps {@code span}, which logs its {@code statsig::gen_ai} event with {@code logger} when it
+   * ends.
+   *
+   * @param captureExceptionDetails whether {@link #recordException} and {@link #fail} record an
+   *     exception's message and stack trace, as well as its type. Exception text can hold user
+   *     input, such as a provider error that quotes the request, so leave it false unless you've
+   *     opted in.
+   */
+  public SpanTelemetry(
+      Span span,
+      String spanName,
+      int maxJsonChars,
+      SpanEventLogger logger,
+      boolean captureExceptionDetails) {
     this.span = Objects.requireNonNull(span);
     this.spanName = Objects.requireNonNull(spanName);
     this.maxJsonChars = Math.max(0, maxJsonChars);
+    this.captureExceptionDetails = captureExceptionDetails;
     this.eventLogger = logger == null ? SpanEventLogger.noop() : logger;
 
     metadata.put("span.name", spanName);
@@ -144,19 +178,38 @@ public final class SpanTelemetry {
     if (message != null) metadata.put("span.status_message", message);
   }
 
+  /**
+   * Adds an {@code exception} event to the span, and {@code exception.type} to the {@code
+   * statsig::gen_ai} event. By default the span event holds only {@code exception.type}. With
+   * exception details captured, it's {@link Span#recordException}'s event, which also holds the
+   * message and stack trace, and the {@code statsig::gen_ai} event gets {@code exception.message}.
+   */
   public void recordException(Throwable error) {
     if (error == null) return;
 
-    span.recordException(error);
-
+    if (captureExceptionDetails) {
+      span.recordException(error);
+      if (error.getMessage() != null) metadata.put("exception.message", error.getMessage());
+    } else {
+      // The type only, named the way Span.recordException names it.
+      String canonicalName = error.getClass().getCanonicalName();
+      String type = canonicalName != null ? canonicalName : error.getClass().getName();
+      span.addEvent(EXCEPTION_EVENT_NAME, Attributes.of(EXCEPTION_TYPE, type));
+    }
     metadata.put("exception.type", error.getClass().getName());
-    if (error.getMessage() != null) metadata.put("exception.message", error.getMessage());
   }
 
+  /**
+   * Records {@code error} with {@link #recordException} and marks the span ERROR. By default the
+   * status has no description. With exception details captured, its description is the exception's
+   * message, also recorded as {@code span.status_message} on the {@code statsig::gen_ai} event.
+   */
   public void fail(Throwable error) {
     recordException(error);
-    String msg = error == null ? null : error.getMessage();
-    if (msg == null && error != null) msg = error.toString();
+    String msg = null;
+    if (captureExceptionDetails && error != null) {
+      msg = error.getMessage() != null ? error.getMessage() : error.toString();
+    }
     setStatus(StatusCode.ERROR, msg);
   }
 

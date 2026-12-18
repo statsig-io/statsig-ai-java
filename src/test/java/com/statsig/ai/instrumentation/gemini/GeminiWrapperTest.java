@@ -1,5 +1,7 @@
 package com.statsig.ai.instrumentation.gemini;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.assertExceptionDetails;
+import static com.statsig.ai.testutil.ExceptionAssertions.assertOnlyTheExceptionType;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -231,7 +233,7 @@ public class GeminiWrapperTest {
 
   @Test
   public void marksTheSpanAsFailedWhenTheCallThrows() throws Exception {
-    IllegalStateException error = new IllegalStateException("quota exceeded");
+    IllegalStateException error = new IllegalStateException("invalid argument: 'Hi, I'm Ana'");
     when(models.generateContent(anyString(), anyString(), nullable(GenerateContentConfig.class)))
         .thenThrow(error);
 
@@ -242,9 +244,24 @@ public class GeminiWrapperTest {
       assertSame(error, e);
     }
 
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("quota exceeded", span.getStatus().getDescription());
+    assertOnlyTheExceptionType(onlySpan(), events.get(0), error);
+  }
+
+  @Test
+  public void recordsExceptionDetailsWhenCaptured() throws Exception {
+    IllegalStateException error = new IllegalStateException("invalid argument: 'Hi, I'm Ana'");
+    when(models.generateContent(anyString(), anyString(), nullable(GenerateContentConfig.class)))
+        .thenThrow(error);
+    OpenAIWrapperConfig config =
+        OpenAIWrapperConfig.builder()
+            .setCaptureOptions(GenAICaptureOptions.builder().captureExceptionDetails(true).build())
+            .build();
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> wrapped(config).generateContent("gemini-test", "Hi", null));
+
+    assertExceptionDetails(onlySpan(), events.get(0), error);
   }
 
   @Test

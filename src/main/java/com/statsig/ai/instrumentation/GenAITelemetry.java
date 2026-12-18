@@ -88,7 +88,12 @@ public final class GenAITelemetry {
     Span span =
         tracer.spanBuilder(spanName).setParent(ctx).setSpanKind(SpanKind.CLIENT).startSpan();
     SpanTelemetry telemetry =
-        new SpanTelemetry(span, spanName, config.getMaxJsonChars(), eventLogger);
+        new SpanTelemetry(
+            span,
+            spanName,
+            config.getMaxJsonChars(),
+            eventLogger,
+            config.getCaptureOptions().captureExceptionDetails());
     telemetry.setAttributes(attributes);
     return new GenAISpan(telemetry, span.storeInContext(ctx));
   }

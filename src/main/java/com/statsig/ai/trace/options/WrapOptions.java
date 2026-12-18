@@ -27,6 +27,7 @@ public final class WrapOptions {
   private final StatsigUser user;
   private final String activityID;
   private final Boolean captureTemplateVariables;
+  private final boolean captureExceptionDetails;
 
   private WrapOptions(Builder<?> builder) {
     this.type = builder.type;
@@ -37,6 +38,7 @@ public final class WrapOptions {
     this.user = builder.user;
     this.activityID = builder.activityID;
     this.captureTemplateVariables = builder.captureTemplateVariables;
+    this.captureExceptionDetails = builder.captureExceptionDetails;
   }
 
   /**
@@ -93,6 +95,15 @@ public final class WrapOptions {
   }
 
   /**
+   * Whether the span records the message and stack trace of an exception its code throws, as set
+   * with {@link Builder#setCaptureExceptionDetails(boolean)}. False unless it's set: then the span
+   * records only the exception's type.
+   */
+  public boolean getCaptureExceptionDetails() {
+    return captureExceptionDetails;
+  }
+
+  /**
    * Builds {@link WrapOptions}. Get one from {@link WrapOptions#workflow(String)} or {@link
    * WrapOptions#tool(String)}.
    */
@@ -104,6 +115,7 @@ public final class WrapOptions {
     private String activityID;
     String toolType;
     Boolean captureTemplateVariables;
+    private boolean captureExceptionDetails;
 
     Builder(Type type, String name) {
       this.type = type;
@@ -158,6 +170,18 @@ public final class WrapOptions {
      */
     public B setActivityID(String activityID) {
       this.activityID = activityID == null || activityID.isEmpty() ? null : activityID;
+      return self();
+    }
+
+    /**
+     * Sets whether the span records the message and stack trace of an exception its code throws: as
+     * the status description, in the span's {@code exception} event, and as {@code
+     * exception.message} and {@code span.status_message} on its {@code statsig::gen_ai} event.
+     * Exception messages can hold end-user input or identifiers, so when this isn't set the span
+     * records only {@code exception.type}.
+     */
+    public B setCaptureExceptionDetails(boolean captureExceptionDetails) {
+      this.captureExceptionDetails = captureExceptionDetails;
       return self();
     }
 
