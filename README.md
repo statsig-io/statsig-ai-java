@@ -222,6 +222,8 @@ An inner `withVersion` replaces the outer version. `prompt.withContext(...)` set
 
 `getPromptMessages` renders a version's messages with your template variables, using [Mustache](https://mustache.github.io/mustache.5.html) like the Node SDK. Values aren't HTML-escaped, sections and loops work, and a missing variable renders as an empty string. `getValue(key, fallback)` reads any other value from the version, and returns the fallback when the value is missing or a different type.
 
+Template variables should be strings, numbers, booleans, maps and lists. Templates read map keys and list or array indexes, but not the fields or methods of other objects: `{{user.name}}` renders the `name` key when `user` is a `Map`, and renders empty when `user` is any other object. Convert such objects to maps before rendering.
+
 ```java
 import com.statsig.ai.PromptMessage;
 import java.util.Collections;
