@@ -139,7 +139,8 @@ Messages usually hold user input and model output, so by default spans don't rec
 | `captureOutputMessages` | `gen_ai.output.messages` |
 | `captureSystemInstructions` | `gen_ai.system_instructions` |
 | `captureToolDefinitions` | `gen_ai.tool.definitions` |
-| `captureAll` | all four |
+| `captureExceptionDetails` | the message and stack trace of an exception the call throws |
+| `captureAll` | all five |
 
 ```java
 import com.statsig.ai.instrumentation.openai.GenAICaptureOptions;
@@ -158,6 +159,8 @@ OpenAIClient wrapped =
             .setCustomAttributes(Collections.singletonMap("app.team", "support"))
             .build());
 ```
+
+When a call throws, its span is marked ERROR, gets an `exception` event, and records `exception.type` (the exception's class) on the span event and its `statsig::gen_ai` event. Exception messages can hold user input too: a provider's error can quote the request. So by default that's all: the status has no description, and the span records no message or stack trace. With `captureExceptionDetails` (or `captureAll`) on, the status description is the exception's message, the `exception` event also holds `exception.message` and `exception.stacktrace`, and the `statsig::gen_ai` event gets `exception.message` and `span.status_message`. Workflow and tool spans have their own option, `setCaptureExceptionDetails` (see [Workflow and tool spans](#workflow-and-tool-spans)).
 
 `setCustomAttributes` adds your own attributes to every model call span; the wrapper's attributes win when a key is the same. JSON attributes, such as the messages, are truncated after `setMaxJsonChars` characters (40,000 by default), and `<key>_len` records each one's full length.
 
@@ -306,7 +309,7 @@ withStatsigEnvironment("staging_canary", () -> handleRequest(request));
 
 ### Workflow and tool spans
 
-`GenAISpans.wrap` records a span each time the wrapped code runs, so the model calls it makes appear as its children in the trace. Use an `invoke_workflow` span for an agent turn and an `execute_tool` span for each tool call. Build the options with `WrapOptions.workflow(name)` or `WrapOptions.tool(name)`. `setUser` and `setActivityID` run the span in a Statsig context, like `withStatsigContext`, and `setAttribute` adds your own attributes. On a workflow, `setCaptureTemplateVariables` decides whether it records the variables of a prompt rendered inside it (see [Rendering prompts](#rendering-prompts)).
+`GenAISpans.wrap` records a span each time the wrapped code runs, so the model calls it makes appear as its children in the trace. Use an `invoke_workflow` span for an agent turn and an `execute_tool` span for each tool call. Build the options with `WrapOptions.workflow(name)` or `WrapOptions.tool(name)`. `setUser` and `setActivityID` run the span in a Statsig context, like `withStatsigContext`, and `setAttribute` adds your own attributes. On a workflow, `setCaptureTemplateVariables` decides whether it records the variables of a prompt rendered inside it (see [Rendering prompts](#rendering-prompts)). `setCaptureExceptionDetails` decides whether the span records the message and stack trace of an exception its code throws.
 
 ```java
 import static com.statsig.ai.trace.GenAISpans.wrap;
@@ -332,7 +335,7 @@ Supplier<ChatCompletion> supportTurn =
 ChatCompletion completion = prompt.withLive(supportTurn);
 ```
 
-`wrap` takes a `Supplier`, `Function` or `Runnable` and returns the same type. `wrapCallable` takes a `Callable` and re-throws its checked exceptions unchanged. Each call records one span with `statsig.span.type=gen_ai`, `statsig.span.gen_ai.type` (`workflow` or `tool`), the name as `statsig.gen_ai.workflow.name` or `statsig.gen_ai.tool.name`, and the tool type as `gen_ai.tool.type`. Like model call spans, it gets the user, environment and prompt version from the context, and logs a `statsig::gen_ai` event. A span whose code throws is marked ERROR, and the exception is re-thrown. When the code returns a `CompletableFuture`, the span ends when the future completes, and `wrap` returns a future that completes with the same result after the span has ended, so you can `join()` it and then flush. Other `CompletionStage` types are returned as they are.
+`wrap` takes a `Supplier`, `Function` or `Runnable` and returns the same type. `wrapCallable` takes a `Callable` and re-throws its checked exceptions unchanged. Each call records one span with `statsig.span.type=gen_ai`, `statsig.span.gen_ai.type` (`workflow` or `tool`), the name as `statsig.gen_ai.workflow.name` or `statsig.gen_ai.tool.name`, and the tool type as `gen_ai.tool.type`. Like model call spans, it gets the user, environment and prompt version from the context, and logs a `statsig::gen_ai` event. A span whose code throws is marked ERROR, and the exception is re-thrown. Like a model call span, it records only `exception.type` unless you set `setCaptureExceptionDetails(true)`: your exceptions' messages can hold end-user input or identifiers (see [Capturing message content](#capturing-message-content) for what each records). When the code returns a `CompletableFuture`, the span ends when the future completes, and `wrap` returns a future that completes with the same result after the span has ended, so you can `join()` it and then flush. Other `CompletionStage` types are returned as they are.
 
 `startWorkflow` runs its body right away in a workflow span, and returns the result. `startWorkflowCallable` does the same for a `Callable`.
 
@@ -467,7 +470,7 @@ Tasks and scorers run with the Statsig environment `eval`, so spans started insi
 
 When tracing is initialized with `Otel.initialize`, each record also gets its own trace:
 
-- The root is a workflow span named after the eval, marked `statsig.span.llm_root=1`, with `statsig.eval.name`, `statsig.eval.record_index` and, when set, `statsig.eval.run_name`. It starts a new trace even when the eval runs inside another span, and ends when the record's task and scorers are done. A task that throws marks it ERROR.
+- The root is a workflow span named after the eval, marked `statsig.span.llm_root=1`, with `statsig.eval.name`, `statsig.eval.record_index` and, when set, `statsig.eval.run_name`. It starts a new trace even when the eval runs inside another span, and ends when the record's task and scorers are done. A task that throws marks it ERROR, with the exception's message and stack trace: record and scorer spans set `setCaptureExceptionDetails(true)`, since they run on your dataset and the results sent to Statsig don't say why a task failed.
 - Model calls the task makes through `OpenAIWrapper` are its children.
 - Each scorer runs in a child workflow span named after the scorer, with `statsig.eval.scorer_name`.
 

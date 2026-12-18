@@ -1,5 +1,7 @@
 package com.statsig.ai.instrumentation.openai;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.assertExceptionDetails;
+import static com.statsig.ai.testutil.ExceptionAssertions.assertOnlyTheExceptionType;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -187,17 +189,41 @@ public class OpenAIWrapperCallsTest {
     when(completions.createStreaming(any(ChatCompletionCreateParams.class))).thenReturn(stream);
     OpenAIClient wrapped = OpenAIWrapper.wrap(clientWithChat(completions), telemetry);
 
+    IllegalStateException error = null;
     try (StreamResponse<ChatCompletionChunk> response =
         wrapped.chat().completions().createStreaming(chatParams(CHAT_STREAM_REQUEST))) {
       response.stream().forEach(chunk -> {});
       fail("expected the stream's exception");
     } catch (IllegalStateException e) {
       assertEquals("connection reset", e.getMessage());
+      error = e;
     }
 
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("connection reset", span.getStatus().getDescription());
+    // captureAll includes the exception's message and stack trace.
+    assertExceptionDetails(onlySpan(), events.get(0), error);
+  }
+
+  @Test
+  public void streamThatFailsRecordsOnlyTheExceptionTypeByDefault() throws Exception {
+    ChatCompletionService completions = mock(ChatCompletionService.class);
+    FakeStream<ChatCompletionChunk> stream =
+        new FakeStream<ChatCompletionChunk>(chunks(ChatCompletionChunk.class, CHAT_STREAM_CHUNKS));
+    stream.failAfter = 1;
+    when(completions.createStreaming(any(ChatCompletionCreateParams.class))).thenReturn(stream);
+    GenAITelemetry defaults =
+        new GenAITelemetry("test", null, (user, name, metadata) -> events.add(metadata));
+    OpenAIClient wrapped = OpenAIWrapper.wrap(clientWithChat(completions), defaults);
+
+    IllegalStateException error = null;
+    try (StreamResponse<ChatCompletionChunk> response =
+        wrapped.chat().completions().createStreaming(chatParams(CHAT_STREAM_REQUEST))) {
+      response.stream().forEach(chunk -> {});
+      fail("expected the stream's exception");
+    } catch (IllegalStateException e) {
+      error = e;
+    }
+
+    assertOnlyTheExceptionType(onlySpan(), events.get(0), error);
   }
 
   // ----------------------------------------------------------------------
@@ -248,9 +274,8 @@ public class OpenAIWrapperCallsTest {
     } catch (CompletionException e) {
       assertSame(error, e.getCause());
     }
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("rate limited", span.getStatus().getDescription());
+    // captureAll includes the exception's message and stack trace.
+    assertExceptionDetails(onlySpan(), events.get(0), error);
   }
 
   @Test

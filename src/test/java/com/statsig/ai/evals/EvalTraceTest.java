@@ -1,5 +1,9 @@
 package com.statsig.ai.evals;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.EXCEPTION_MESSAGE;
+import static com.statsig.ai.testutil.ExceptionAssertions.EXCEPTION_STACKTRACE;
+import static com.statsig.ai.testutil.ExceptionAssertions.EXCEPTION_TYPE;
+import static com.statsig.ai.testutil.ExceptionAssertions.exceptionEvent;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -33,6 +37,7 @@ import io.opentelemetry.sdk.trace.ReadWriteSpan;
 import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SpanProcessor;
+import io.opentelemetry.sdk.trace.data.EventData;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -319,7 +324,13 @@ public class EvalTraceTest {
     assertEquals(1, spans.size());
     SpanData recordSpan = spanWithID(spans, record.getSpanID());
     assertEquals(StatusCode.ERROR, recordSpan.getStatus().getStatusCode());
+    // Eval opts its own spans in to the exception's message and stack trace.
     assertEquals("Task failed", recordSpan.getStatus().getDescription());
+    EventData exception = exceptionEvent(recordSpan);
+    assertEquals(
+        IllegalStateException.class.getName(), exception.getAttributes().get(EXCEPTION_TYPE));
+    assertEquals("Task failed", exception.getAttributes().get(EXCEPTION_MESSAGE));
+    assertNotNull(exception.getAttributes().get(EXCEPTION_STACKTRACE));
 
     JsonNode sent = takeBody().get("results").get(0);
     assertEquals("[Error]", sent.get("output").asText());

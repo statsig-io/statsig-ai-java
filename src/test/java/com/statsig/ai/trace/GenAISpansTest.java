@@ -1,12 +1,13 @@
 package com.statsig.ai.trace;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.assertExceptionDetails;
+import static com.statsig.ai.testutil.ExceptionAssertions.assertOnlyTheExceptionType;
 import static com.statsig.ai.trace.GenAISpans.startWorkflow;
 import static com.statsig.ai.trace.GenAISpans.startWorkflowCallable;
 import static com.statsig.ai.trace.GenAISpans.wrap;
 import static com.statsig.ai.trace.GenAISpans.wrapCallable;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -36,7 +37,6 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.data.EventData;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.io.IOException;
@@ -272,10 +272,7 @@ public class GenAISpansTest {
     IOException thrown = assertThrows(IOException.class, wrapped::call);
 
     assertSame(error, thrown);
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("disk full", span.getStatus().getDescription());
-    assertEquals("java.io.IOException", onlyEvent().metadata.get("exception.type"));
+    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
   }
 
   // ----------------------------------------------------------------------
@@ -284,7 +281,8 @@ public class GenAISpansTest {
 
   @Test
   public void errorIsRecordedAndRethrown() {
-    IllegalStateException error = new IllegalStateException("bad news");
+    // The application's own exception, which can hold end-user input.
+    IllegalStateException error = new IllegalStateException("no order 1234 for ana@example.com");
     Supplier<String> wrapped =
         wrap(
             WrapOptions.workflow("embedding").build(),
@@ -297,18 +295,76 @@ public class GenAISpansTest {
     assertSame(error, thrown);
     SpanData span = onlySpan();
     assertEquals("invoke_workflow", span.getName());
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("bad news", span.getStatus().getDescription());
     assertEquals("embedding", span.getAttributes().get(WORKFLOW_NAME));
     assertEquals("workflow", span.getAttributes().get(GEN_AI_SPAN_TYPE));
-    assertNotNull(exceptionEvent(span));
 
     LoggedEvent event = onlyEvent();
     assertEquals("invoke_workflow", event.name);
     assertEquals("embedding", event.metadata.get("statsig.gen_ai.workflow.name"));
-    assertEquals("ERROR", event.metadata.get("span.status_code"));
-    assertEquals("java.lang.IllegalStateException", event.metadata.get("exception.type"));
-    assertEquals("bad news", event.metadata.get("exception.message"));
+    assertOnlyTheExceptionType(span, event.metadata, error);
+  }
+
+  @Test
+  public void workflowRecordsExceptionDetailsWhenCaptured() {
+    IllegalStateException error = new IllegalStateException("no order 1234 for ana@example.com");
+    Supplier<String> wrapped =
+        wrap(
+            WrapOptions.workflow("embedding").setCaptureExceptionDetails(true).build(),
+            () -> {
+              throw error;
+            });
+
+    assertSame(error, assertThrows(IllegalStateException.class, wrapped::get));
+
+    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
+  }
+
+  @Test
+  public void startWorkflowRecordsOnlyTheExceptionTypeByDefault() {
+    IllegalStateException error = new IllegalStateException("no order 1234 for ana@example.com");
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            startWorkflow(
+                "checkout",
+                (Supplier<String>)
+                    () -> {
+                      throw error;
+                    }));
+
+    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
+  }
+
+  @Test
+  public void toolRecordsExceptionDetailsWhenCaptured() throws Exception {
+    IOException error = new IOException("cannot read /home/ana/notes.txt");
+    Callable<String> wrapped =
+        wrapCallable(
+            WrapOptions.tool("read").setCaptureExceptionDetails(true).build(),
+            () -> {
+              throw error;
+            });
+
+    assertSame(error, assertThrows(IOException.class, wrapped::call));
+
+    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
+  }
+
+  @Test
+  public void captureExceptionDetailsIsOffByDefault() {
+    assertFalse(WrapOptions.workflow("agent-turn").build().getCaptureExceptionDetails());
+    assertFalse(WrapOptions.tool("lookup").build().getCaptureExceptionDetails());
+    assertTrue(
+        WrapOptions.workflow("agent-turn")
+            .setCaptureExceptionDetails(true)
+            .build()
+            .getCaptureExceptionDetails());
+    assertTrue(
+        WrapOptions.tool("lookup")
+            .setCaptureExceptionDetails(true)
+            .build()
+            .getCaptureExceptionDetails());
   }
 
   // ----------------------------------------------------------------------
@@ -369,7 +425,7 @@ public class GenAISpansTest {
   @Test
   public void futureBodyFailureIsRecorded() {
     CompletableFuture<String> source = new CompletableFuture<String>();
-    IllegalStateException error = new IllegalStateException("bad news");
+    IllegalStateException error = new IllegalStateException("no order 1234 for ana@example.com");
     CompletableFuture<String> returned =
         wrap(
                 WrapOptions.workflow("embedding").build(),
@@ -384,16 +440,24 @@ public class GenAISpansTest {
     source.complete("input");
 
     assertTrue(returned.isCompletedExceptionally());
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("bad news", span.getStatus().getDescription());
-    assertEquals(
-        "java.lang.IllegalStateException",
-        exceptionEvent(span).getAttributes().get(AttributeKey.stringKey("exception.type")));
+    // The CompletionException is unwrapped.
+    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
+  }
 
-    LoggedEvent event = onlyEvent();
-    assertEquals("ERROR", event.metadata.get("span.status_code"));
-    assertEquals("java.lang.IllegalStateException", event.metadata.get("exception.type"));
+  @Test
+  public void futureBodyFailureRecordsExceptionDetailsWhenCaptured() {
+    CompletableFuture<String> failing = new CompletableFuture<String>();
+    IllegalStateException error = new IllegalStateException("no order 1234 for ana@example.com");
+    CompletableFuture<String> returned =
+        wrap(
+                WrapOptions.workflow("embedding").setCaptureExceptionDetails(true).build(),
+                () -> failing)
+            .get();
+
+    failing.completeExceptionally(error);
+
+    assertTrue(returned.isCompletedExceptionally());
+    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
   }
 
   @Test
@@ -1025,15 +1089,6 @@ public class GenAISpansTest {
       }
     }
     throw new AssertionError("No event for " + name);
-  }
-
-  private static EventData exceptionEvent(SpanData span) {
-    for (EventData event : span.getEvents()) {
-      if (event.getName().equals("exception")) {
-        return event;
-      }
-    }
-    return null;
   }
 
   private static OpenAIClient mockOpenAIClient(ChatCompletionCreateParams params) {

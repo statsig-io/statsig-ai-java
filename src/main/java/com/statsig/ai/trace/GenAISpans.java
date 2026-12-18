@@ -25,7 +25,9 @@ import java.util.function.Supplier;
  * the name as {@code statsig.gen_ai.workflow.name} or {@code statsig.gen_ai.tool.name}, the tool
  * type as {@code gen_ai.tool.type}, the custom attributes, and the user, Statsig context,
  * environment and prompt version attributes from the context. It's marked OK when the body returns,
- * or ERROR with the exception recorded when it throws. The exception is re-thrown unchanged.
+ * or ERROR with the exception recorded when it throws. The exception is re-thrown unchanged. The
+ * span records only the exception's type, unless the options set {@link
+ * WrapOptions.Builder#setCaptureExceptionDetails(boolean)}.
  *
  * <p>When the body returns a {@link CompletionStage}, the span ends when the stage completes. For a
  * {@link CompletableFuture}, the wrapper returns a future that completes with the same result or
@@ -225,7 +227,12 @@ public final class GenAISpans {
             .startSpan();
     Context spanCtx = parent.with(span);
     SpanTelemetry telemetry =
-        new SpanTelemetry(span, spanName, SpanTelemetry.DEFAULT_MAX_JSON_CHARS, eventLogger);
+        new SpanTelemetry(
+            span,
+            spanName,
+            SpanTelemetry.DEFAULT_MAX_JSON_CHARS,
+            eventLogger,
+            options.getCaptureExceptionDetails());
 
     try (Scope ignored = spanCtx.makeCurrent()) {
       setAttributes(telemetry, options.getAttributes());

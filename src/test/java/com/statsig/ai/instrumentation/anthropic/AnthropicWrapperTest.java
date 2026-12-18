@@ -1,5 +1,7 @@
 package com.statsig.ai.instrumentation.anthropic;
 
+import static com.statsig.ai.testutil.ExceptionAssertions.assertExceptionDetails;
+import static com.statsig.ai.testutil.ExceptionAssertions.assertOnlyTheExceptionType;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -235,7 +237,7 @@ public class AnthropicWrapperTest {
   @Test
   public void marksTheSpanAsFailedWhenTheCallThrows() throws Exception {
     MessageService messages = mock(MessageService.class);
-    IllegalStateException error = new IllegalStateException("overloaded");
+    IllegalStateException error = new IllegalStateException("400: prompt mentions ana@example.com");
     when(messages.create(any(MessageCreateParams.class))).thenThrow(error);
     AnthropicClient client = AnthropicWrapper.wrap(clientWith(messages));
 
@@ -246,9 +248,31 @@ public class AnthropicWrapperTest {
       assertSame(error, e);
     }
 
-    SpanData span = onlySpan();
-    assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
-    assertEquals("overloaded", span.getStatus().getDescription());
+    // The default wrap logs its event to Statsig, so only the span is checked here.
+    assertOnlyTheExceptionType(onlySpan(), null, error);
+  }
+
+  @Test
+  public void recordsExceptionDetailsWhenCaptured() throws Exception {
+    MessageService messages = mock(MessageService.class);
+    IllegalStateException error = new IllegalStateException("400: prompt mentions ana@example.com");
+    when(messages.create(any(MessageCreateParams.class))).thenThrow(error);
+    AnthropicClient client =
+        wrapWithEvents(
+            clientWith(messages),
+            OpenAIWrapperConfig.builder()
+                .setCaptureOptions(
+                    GenAICaptureOptions.builder().captureExceptionDetails(true).build())
+                .build());
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            client
+                .messages()
+                .create(params("{'model':'claude-test','max_tokens':16,'messages':[]}")));
+
+    assertExceptionDetails(onlySpan(), events.get(0), error);
   }
 
   @Test
