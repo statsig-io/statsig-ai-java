@@ -26,6 +26,7 @@ public final class WrapOptions {
   private final Map<String, Object> attributes;
   private final StatsigUser user;
   private final String activityID;
+  private final Boolean captureTemplateVariables;
 
   private WrapOptions(Builder<?> builder) {
     this.type = builder.type;
@@ -35,6 +36,7 @@ public final class WrapOptions {
         Collections.unmodifiableMap(new LinkedHashMap<String, Object>(builder.attributes));
     this.user = builder.user;
     this.activityID = builder.activityID;
+    this.captureTemplateVariables = builder.captureTemplateVariables;
   }
 
   /**
@@ -82,6 +84,15 @@ public final class WrapOptions {
   }
 
   /**
+   * Whether a workflow span records the prompt template variables rendered inside it, as set with
+   * {@link WorkflowBuilder#setCaptureTemplateVariables(boolean)}. Null when it isn't set: then the
+   * span follows input capture. Always null for a tool, whose spans never record them.
+   */
+  public Boolean getCaptureTemplateVariables() {
+    return captureTemplateVariables;
+  }
+
+  /**
    * Builds {@link WrapOptions}. Get one from {@link WrapOptions#workflow(String)} or {@link
    * WrapOptions#tool(String)}.
    */
@@ -92,6 +103,7 @@ public final class WrapOptions {
     private StatsigUser user;
     private String activityID;
     String toolType;
+    Boolean captureTemplateVariables;
 
     Builder(Type type, String name) {
       this.type = type;
@@ -158,6 +170,19 @@ public final class WrapOptions {
   public static final class WorkflowBuilder extends Builder<WorkflowBuilder> {
     private WorkflowBuilder(String name) {
       super(Type.WORKFLOW, name);
+    }
+
+    /**
+     * Sets whether the span records the variables of a prompt rendered inside it with {@code
+     * PromptVersion.getPromptMessages}, as {@code statsig.llm.prompt_template_variables} on the
+     * span and its {@code statsig::gen_ai} event. The variables usually hold end-user input, so
+     * when this isn't set they follow input capture: the span records them only if a wrapped model
+     * call inside it has input message capture on ({@code captureAll} or {@code
+     * captureInputMessages}). True or false overrides that.
+     */
+    public WorkflowBuilder setCaptureTemplateVariables(boolean captureTemplateVariables) {
+      this.captureTemplateVariables = captureTemplateVariables;
+      return this;
     }
 
     @Override

@@ -271,6 +271,8 @@ public final class Eval<I, O, E> {
    * Like Node's startRecordTrace: runs {@code body} in a workflow span marked as the LLM root,
    * which ends when the future {@code body} returns completes. It runs in evalContext, which has no
    * valid span, so the span starts a new trace. Stores the span's context in {@code recordSpan}.
+   * Record and scorer spans keep the template variables: they hold dataset inputs, not live user
+   * input.
    */
   private <T> CompletableFuture<T> startRecordTrace(
       int recordIndex,
@@ -278,6 +280,7 @@ public final class Eval<I, O, E> {
       Supplier<CompletableFuture<T>> body) {
     WrapOptions.WorkflowBuilder options =
         WrapOptions.workflow(name)
+            .setCaptureTemplateVariables(true)
             .setAttribute(StatsigTraceConventions.ATTR_EVAL_NAME, name)
             .setAttribute(StatsigTraceConventions.ATTR_EVAL_RECORD_INDEX, recordIndex);
     if (evalRunName != null) {
@@ -366,6 +369,7 @@ public final class Eval<I, O, E> {
       String scorerName, Supplier<CompletableFuture<T>> body) {
     WrapOptions options =
         WrapOptions.workflow(scorerName)
+            .setCaptureTemplateVariables(true)
             .setAttribute(StatsigTraceConventions.ATTR_EVAL_SCORER_NAME, scorerName)
             .build();
     return GenAISpans.wrap(options, body).get();

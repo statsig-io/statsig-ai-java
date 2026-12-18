@@ -183,8 +183,12 @@ public class PromptVersion {
    * renders as an empty string. A version without messages renders one empty system message.
    *
    * <p>Inside {@link Prompt#withVersion} or {@link Prompt#withLive} for this version, the variables
-   * are recorded as {@code statsig.llm.prompt_template_variables} on the workflow spans around the
-   * call and, when input message capture is on, on model call spans.
+   * can be recorded as {@code statsig.llm.prompt_template_variables}. They usually hold end-user
+   * input, so they follow input capture: model call spans record them only when input message
+   * capture is on, and the workflow spans around the call record them only when a wrapped model
+   * call inside the workflow has input message capture on. {@code
+   * WrapOptions.WorkflowBuilder.setCaptureTemplateVariables} set to {@code true} or {@code false}
+   * overrides that for a workflow span.
    *
    * @param params the template variables, such as a {@code Map} of names to values
    */

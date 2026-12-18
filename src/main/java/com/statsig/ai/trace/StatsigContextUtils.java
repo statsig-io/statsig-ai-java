@@ -119,6 +119,47 @@ public final class StatsigContextUtils {
     return attrs;
   }
 
+  // A workflow span that leaves captureTemplateVariables unset records the template variables only
+  // if a model call inside it was traced with input capture on. The workflow puts this object in
+  // its context, and each model call that captures its input marks it, and the ones of any
+  // workflows around it.
+  private static final class WorkflowInputCapture {
+    private final WorkflowInputCapture parent;
+    private volatile boolean captured;
+
+    WorkflowInputCapture(WorkflowInputCapture parent) {
+      this.parent = parent;
+    }
+  }
+
+  private static final ContextKey<WorkflowInputCapture> CTX_WORKFLOW_INPUT_CAPTURE =
+      ContextKey.named("STATSIG_CTX_WORKFLOW_INPUT_CAPTURE");
+
+  // Called by GenAISpans when a workflow span starts.
+  static Context withWorkflowInputCapture(Context ctx) {
+    return ctx.with(
+        CTX_WORKFLOW_INPUT_CAPTURE, new WorkflowInputCapture(ctx.get(CTX_WORKFLOW_INPUT_CAPTURE)));
+  }
+
+  // Whether a model call inside the workflow span whose context is ctx captured its input.
+  static boolean isWorkflowInputCaptured(Context ctx) {
+    WorkflowInputCapture capture = ctx.get(CTX_WORKFLOW_INPUT_CAPTURE);
+    return capture != null && capture.captured;
+  }
+
+  /**
+   * Notes that a model call in {@code ctx} recorded its input messages, so the workflow spans
+   * around it that leave {@code captureTemplateVariables} unset record the prompt template
+   * variables too. Called by the model call wrappers when input message capture is on.
+   */
+  public static void recordInputCapture(Context ctx) {
+    for (WorkflowInputCapture capture = ctx.get(CTX_WORKFLOW_INPUT_CAPTURE);
+        capture != null;
+        capture = capture.parent) {
+      capture.captured = true;
+    }
+  }
+
   private static void putIfNotEmpty(Map<String, String> attrs, String key, String value) {
     if (value != null && !value.isEmpty()) {
       attrs.put(key, value);
