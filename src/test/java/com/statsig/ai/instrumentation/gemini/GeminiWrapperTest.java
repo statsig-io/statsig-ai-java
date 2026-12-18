@@ -43,7 +43,6 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
@@ -57,7 +56,6 @@ public class GeminiWrapperTest {
 
   private InMemorySpanExporter spanExporter;
   private SdkTracerProvider tracerProvider;
-  private List<Map<String, String>> events;
   private Models models;
   private AsyncModels asyncModels;
 
@@ -70,7 +68,6 @@ public class GeminiWrapperTest {
             .build();
     resetOtelSingleton();
     OtelSingleton.instantiate(tracerProvider);
-    events = new ArrayList<Map<String, String>>();
     models = mock(Models.class);
     asyncModels = mock(AsyncModels.class);
   }
@@ -147,8 +144,6 @@ public class GeminiWrapperTest {
         "[{'role':'assistant','parts':[{'type':'tool_call','id':'get_gate','name':'get_gate',"
             + "'arguments':{'id':'checkout'}}],'finish_reason':'tool_call'}]",
         attrs.get(AttributeKey.stringKey("gen_ai.output.messages")));
-    assertEquals("generate_content gemini-test", events.get(0).get("span.name"));
-    assertEquals("5", events.get(0).get("gen_ai.usage.output_tokens"));
   }
 
   @Test
@@ -244,7 +239,7 @@ public class GeminiWrapperTest {
       assertSame(error, e);
     }
 
-    assertOnlyTheExceptionType(onlySpan(), events.get(0), error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   @Test
@@ -261,7 +256,7 @@ public class GeminiWrapperTest {
         IllegalStateException.class,
         () -> wrapped(config).generateContent("gemini-test", "Hi", null));
 
-    assertExceptionDetails(onlySpan(), events.get(0), error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -334,10 +329,7 @@ public class GeminiWrapperTest {
   // ----------------------------------------------------------------------
 
   private GeminiModels wrapped(OpenAIWrapperConfig config) {
-    return new GeminiModels(
-        models,
-        asyncModels,
-        new GenAITelemetry("test", config, (user, name, metadata) -> events.add(metadata)));
+    return new GeminiModels(models, asyncModels, new GenAITelemetry("test", config));
   }
 
   private static OpenAIWrapperConfig captureAll() {

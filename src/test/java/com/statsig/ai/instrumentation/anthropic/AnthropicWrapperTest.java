@@ -46,7 +46,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -63,7 +62,6 @@ public class AnthropicWrapperTest {
 
   private InMemorySpanExporter spanExporter;
   private SdkTracerProvider tracerProvider;
-  private List<Map<String, String>> events;
 
   @Before
   public void setUp() throws Exception {
@@ -74,7 +72,6 @@ public class AnthropicWrapperTest {
             .build();
     resetOtelSingleton();
     OtelSingleton.instantiate(tracerProvider);
-    events = new ArrayList<Map<String, String>>();
   }
 
   @After
@@ -104,7 +101,7 @@ public class AnthropicWrapperTest {
     MessageService messages = mock(MessageService.class);
     Message response = parse(Message.class, TOOL_TURN_RESPONSE);
     when(messages.create(any(MessageCreateParams.class))).thenReturn(response);
-    AnthropicClient client = wrapWithEvents(clientWith(messages), captureAll());
+    AnthropicClient client = wrapWithTestTelemetry(clientWith(messages), captureAll());
 
     Context ctx =
         StatsigContextUtils.withPromptVersion(
@@ -156,8 +153,6 @@ public class AnthropicWrapperTest {
     assertJson(
         "[{'name':'get_gate','input_schema':{'type':'object'}}]",
         attrs.get(AttributeKey.stringKey("gen_ai.tool.definitions")));
-    assertEquals("chat claude-test", events.get(0).get("span.name"));
-    assertEquals("14", events.get(0).get("gen_ai.usage.input_tokens"));
   }
 
   @Test
@@ -248,8 +243,7 @@ public class AnthropicWrapperTest {
       assertSame(error, e);
     }
 
-    // The default wrap logs its event to Statsig, so only the span is checked here.
-    assertOnlyTheExceptionType(onlySpan(), null, error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   @Test
@@ -258,7 +252,7 @@ public class AnthropicWrapperTest {
     IllegalStateException error = new IllegalStateException("400: prompt mentions ana@example.com");
     when(messages.create(any(MessageCreateParams.class))).thenThrow(error);
     AnthropicClient client =
-        wrapWithEvents(
+        wrapWithTestTelemetry(
             clientWith(messages),
             OpenAIWrapperConfig.builder()
                 .setCaptureOptions(
@@ -272,7 +266,7 @@ public class AnthropicWrapperTest {
                 .messages()
                 .create(params("{'model':'claude-test','max_tokens':16,'messages':[]}")));
 
-    assertExceptionDetails(onlySpan(), events.get(0), error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -362,10 +356,11 @@ public class AnthropicWrapperTest {
   }
 
   private GenAITelemetry telemetry(OpenAIWrapperConfig config) {
-    return new GenAITelemetry("test", config, (user, name, metadata) -> events.add(metadata));
+    return new GenAITelemetry("test", config);
   }
 
-  private AnthropicClient wrapWithEvents(AnthropicClient client, OpenAIWrapperConfig config) {
+  private AnthropicClient wrapWithTestTelemetry(
+      AnthropicClient client, OpenAIWrapperConfig config) {
     return AnthropicWrapper.wrap(client, telemetry(config));
   }
 

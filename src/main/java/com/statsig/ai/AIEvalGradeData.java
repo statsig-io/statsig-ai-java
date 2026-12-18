@@ -61,6 +61,7 @@ public class AIEvalGradeData {
     return reasoning;
   }
 
+  /** Sent to Statsig exactly as given, as event metadata. */
   public void setReasoning(String reasoning) {
     this.reasoning = reasoning;
   }
@@ -69,7 +70,10 @@ public class AIEvalGradeData {
     return metadata;
   }
 
-  /** Extra metadata merged into the event; these entries win over the SDK's own keys. */
+  /**
+   * Extra metadata merged into the event, sent exactly as given; these entries win over the SDK's
+   * own keys.
+   */
   public void setMetadata(Map<String, String> metadata) {
     this.metadata = metadata;
   }

@@ -512,6 +512,31 @@ public class EvalTraceTest {
     assertStderrContains("[StatsigAI] Timed out flushing eval spans after 100 ms");
   }
 
+  @Test
+  public void sendsTheTraceAndSpanIDsWithoutContent() throws Exception {
+    enqueueOk();
+
+    EvalResult<String, String, String> result =
+        local(
+                Eval.builder("greeting", greetings())
+                    .task((input, hooks) -> "Hello " + input)
+                    .scorer(args -> args.getOutput().equals(args.getExpected())))
+            .sendContent(false)
+            .build()
+            .run();
+
+    JsonNode sent = takeBody().get("results");
+    for (int i = 0; i < 2; i++) {
+      EvalResultRecord<String, String, String> record = result.getResults().get(i);
+      assertNotNull(record.getTraceID());
+      assertEquals(record.getTraceID(), sent.get(i).get("traceID").asText());
+      assertEquals(record.getSpanID(), sent.get(i).get("spanID").asText());
+      assertEquals("", sent.get(i).get("input").asText());
+      assertEquals("", sent.get(i).get("output").asText());
+      assertFalse(sent.get(i).has("expected"));
+    }
+  }
+
   // ----------------------------------------------------------------------
   // Helpers
   // ----------------------------------------------------------------------

@@ -13,7 +13,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.openai.client.OpenAIClient;
@@ -21,7 +27,10 @@ import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.services.blocking.ChatService;
 import com.openai.services.blocking.chat.ChatCompletionService;
+import com.statsig.Statsig;
 import com.statsig.StatsigUser;
+import com.statsig.ai.StatsigAI;
+import com.statsig.ai.StatsigInitConfig;
 import com.statsig.ai.instrumentation.openai.GenAICaptureOptions;
 import com.statsig.ai.instrumentation.openai.OpenAIWrapper;
 import com.statsig.ai.instrumentation.openai.OpenAIWrapperConfig;
@@ -86,8 +95,6 @@ public class GenAISpansTest {
 
   private InMemorySpanExporter exporter;
   private SdkTracerProvider tracerProvider;
-  private SpanTelemetry.SpanEventLogger previousEventLogger;
-  private List<LoggedEvent> events;
   private ChatCompletionCreateParams params;
   private OpenAIClient openai;
 
@@ -101,18 +108,12 @@ public class GenAISpansTest {
     resetOtelSingleton();
     OtelSingleton.instantiate(tracerProvider);
 
-    events = new ArrayList<LoggedEvent>();
-    previousEventLogger = GenAISpans.eventLogger;
-    GenAISpans.eventLogger =
-        (user, name, metadata) -> events.add(new LoggedEvent(user, name, metadata));
-
     params = mock(ChatCompletionCreateParams.class);
     openai = OpenAIWrapper.wrap(mockOpenAIClient(params));
   }
 
   @After
   public void tearDown() throws Exception {
-    GenAISpans.eventLogger = previousEventLogger;
     tracerProvider.shutdown().join(5, TimeUnit.SECONDS);
     resetOtelSingleton();
   }
@@ -156,18 +157,6 @@ public class GenAISpansTest {
     assertEquals("{\"team\":\"infra\"}", attrs.get(CUSTOM_IDS));
     assertNull(attrs.get(WORKFLOW_NAME));
     assertNull(attrs.get(LLM_ROOT));
-
-    LoggedEvent event = onlyEvent();
-    assertEquals("execute_tool", event.name);
-    assertEquals("statsig-ai-openai-wrapper", event.user.getUserID());
-    assertEquals("search", event.metadata.get("statsig.gen_ai.tool.name"));
-    assertEquals("retrieval", event.metadata.get("gen_ai.tool.type"));
-    assertEquals("tool", event.metadata.get("statsig.span.gen_ai.type"));
-    assertEquals("provided", event.metadata.get("custom.attr"));
-    assertEquals("3", event.metadata.get("custom.count"));
-    assertEquals("user-123", event.metadata.get("statsig.user_id"));
-    assertEquals("OK", event.metadata.get("span.status_code"));
-    assertEquals(span.getSpanId(), event.metadata.get("span.span_id"));
   }
 
   @Test
@@ -194,10 +183,6 @@ public class GenAISpansTest {
     // Only startWorkflow marks a workflow span as the LLM root.
     assertNull(attrs.get(LLM_ROOT));
     assertNull(attrs.get(USER_ID));
-
-    LoggedEvent event = onlyEvent();
-    assertEquals("invoke_workflow", event.name);
-    assertEquals("embedding", event.metadata.get("statsig.gen_ai.workflow.name"));
   }
 
   @Test
@@ -223,7 +208,7 @@ public class GenAISpansTest {
   // ----------------------------------------------------------------------
 
   @Test
-  public void functionWrapperRunsASpanAndLogsAnEventPerCall() {
+  public void functionWrapperRunsASpanPerCall() {
     Function<String, Integer> length =
         wrap(WrapOptions.tool("length").build(), (String query) -> query.length());
 
@@ -232,10 +217,8 @@ public class GenAISpansTest {
 
     List<SpanData> spans = exporter.getFinishedSpanItems();
     assertEquals(2, spans.size());
-    assertEquals(2, events.size());
     for (int i = 0; i < 2; i++) {
       assertEquals("execute_tool", spans.get(i).getName());
-      assertEquals(spans.get(i).getSpanId(), events.get(i).metadata.get("span.span_id"));
     }
     assertFalse(spans.get(0).getSpanId().equals(spans.get(1).getSpanId()));
   }
@@ -256,7 +239,6 @@ public class GenAISpansTest {
     SpanData span = onlySpan();
     assertEquals("invoke_workflow", span.getName());
     assertEquals(span.getSpanId(), spanIDInside.get());
-    assertEquals(1, events.size());
   }
 
   @Test
@@ -272,7 +254,7 @@ public class GenAISpansTest {
     IOException thrown = assertThrows(IOException.class, wrapped::call);
 
     assertSame(error, thrown);
-    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   // ----------------------------------------------------------------------
@@ -297,11 +279,7 @@ public class GenAISpansTest {
     assertEquals("invoke_workflow", span.getName());
     assertEquals("embedding", span.getAttributes().get(WORKFLOW_NAME));
     assertEquals("workflow", span.getAttributes().get(GEN_AI_SPAN_TYPE));
-
-    LoggedEvent event = onlyEvent();
-    assertEquals("invoke_workflow", event.name);
-    assertEquals("embedding", event.metadata.get("statsig.gen_ai.workflow.name"));
-    assertOnlyTheExceptionType(span, event.metadata, error);
+    assertOnlyTheExceptionType(span, error);
   }
 
   @Test
@@ -316,7 +294,7 @@ public class GenAISpansTest {
 
     assertSame(error, assertThrows(IllegalStateException.class, wrapped::get));
 
-    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -333,7 +311,7 @@ public class GenAISpansTest {
                       throw error;
                     }));
 
-    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   @Test
@@ -348,7 +326,7 @@ public class GenAISpansTest {
 
     assertSame(error, assertThrows(IOException.class, wrapped::call));
 
-    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -382,14 +360,12 @@ public class GenAISpansTest {
     assertNotSame(pending, returned);
     assertFalse(returned.isDone());
     assertTrue(exporter.getFinishedSpanItems().isEmpty());
-    assertTrue(events.isEmpty());
 
     pending.complete("async-result");
 
     SpanData span = onlySpan();
     assertEquals("invoke_workflow", span.getName());
     assertEquals(StatusCode.OK, span.getStatus().getStatusCode());
-    assertEquals("OK", onlyEvent().metadata.get("span.status_code"));
     assertEquals("async-result", returned.join());
   }
 
@@ -419,7 +395,6 @@ public class GenAISpansTest {
 
     assertEquals("cached-result", returned.join());
     assertEquals(StatusCode.OK, onlySpan().getStatus().getStatusCode());
-    assertEquals(1, events.size());
   }
 
   @Test
@@ -441,7 +416,7 @@ public class GenAISpansTest {
 
     assertTrue(returned.isCompletedExceptionally());
     // The CompletionException is unwrapped.
-    assertOnlyTheExceptionType(onlySpan(), onlyEvent().metadata, error);
+    assertOnlyTheExceptionType(onlySpan(), error);
   }
 
   @Test
@@ -457,7 +432,7 @@ public class GenAISpansTest {
     failing.completeExceptionally(error);
 
     assertTrue(returned.isCompletedExceptionally());
-    assertExceptionDetails(onlySpan(), onlyEvent().metadata, error);
+    assertExceptionDetails(onlySpan(), error);
   }
 
   @Test
@@ -483,9 +458,6 @@ public class GenAISpansTest {
     assertEquals("async-user-789", span.getAttributes().get(USER_ID));
     assertEquals(
         "{\"statsig.activity_id\":\"async-activity-999\"}", span.getAttributes().get(CUSTOM_IDS));
-    assertEquals(
-        Collections.singletonMap("statsig.activity_id", "async-activity-999"),
-        onlyEvent().user.getCustomIDs());
   }
 
   // ----------------------------------------------------------------------
@@ -525,12 +497,6 @@ public class GenAISpansTest {
     SpanData model = span(MODEL_SPAN);
     assertEquals("test-user-123", model.getAttributes().get(USER_ID));
     assertEquals(customIDs, model.getAttributes().get(CUSTOM_IDS));
-
-    LoggedEvent event = onlyEvent();
-    assertEquals("test-user-123", event.metadata.get("statsig.user_id"));
-    assertEquals(customIDs, event.metadata.get("statsig.custom_ids"));
-    assertEquals(
-        Collections.singletonMap("statsig.activity_id", "activity-789"), event.user.getCustomIDs());
   }
 
   @Test
@@ -557,8 +523,6 @@ public class GenAISpansTest {
     Attributes attrs = onlySpan().getAttributes();
     assertEquals("user-only-456", attrs.get(USER_ID));
     assertNull(attrs.get(CUSTOM_IDS));
-    assertTrue(
-        onlyEvent().user.getCustomIDs() == null || onlyEvent().user.getCustomIDs().isEmpty());
   }
 
   // ----------------------------------------------------------------------
@@ -588,13 +552,6 @@ public class GenAISpansTest {
       assertEquals(name, "Version 3", attrs.get(PROMPT_VERSION));
       assertEquals(name, "version-3", attrs.get(PROMPT_VERSION_ID));
       assertEquals(name, "prompt-user", attrs.get(USER_ID));
-
-      Map<String, String> metadata = event(name).metadata;
-      assertEquals(name, "staging_canary", metadata.get("statsig.environment"));
-      assertEquals(name, "support_agent", metadata.get("statsig.llm.prompt_name"));
-      assertEquals(name, "Version 3", metadata.get("statsig.llm.prompt_version"));
-      assertEquals(name, "version-3", metadata.get("statsig.llm.prompt_version_id"));
-      assertEquals(name, "prompt-user", metadata.get("statsig.user_id"));
     }
   }
 
@@ -618,13 +575,8 @@ public class GenAISpansTest {
     AttributeKey<String> variables =
         AttributeKey.stringKey("statsig.llm.prompt_template_variables");
     assertEquals("{\"input\":\"Hi\"}", span("invoke_workflow").getAttributes().get(variables));
-    assertEquals(
-        "{\"input\":\"Hi\"}",
-        event("invoke_workflow").metadata.get("statsig.llm.prompt_template_variables"));
     assertEquals("version-3", span("execute_tool").getAttributes().get(PROMPT_VERSION_ID));
     assertNull(span("execute_tool").getAttributes().get(variables));
-    assertFalse(
-        event("execute_tool").metadata.containsKey("statsig.llm.prompt_template_variables"));
   }
 
   @Test
@@ -674,9 +626,6 @@ public class GenAISpansTest {
         span("invoke_workflow")
             .getAttributes()
             .get(AttributeKey.stringKey("statsig.llm.prompt_template_variables")));
-    assertEquals(
-        "{\"input\":\"Hi\"}",
-        event("invoke_workflow").metadata.get("statsig.llm.prompt_template_variables"));
   }
 
   @Test
@@ -689,9 +638,6 @@ public class GenAISpansTest {
     expected.put(MODEL_SPAN, "{\"input\":\"Hi\"}");
     expected.put("agent-turn", "{\"input\":\"Hi\"}");
     assertEquals(expected, templateVariablesBySpan());
-    assertEquals(
-        "{\"input\":\"Hi\"}",
-        event("invoke_workflow").metadata.get("statsig.llm.prompt_template_variables"));
   }
 
   @Test
@@ -826,8 +772,84 @@ public class GenAISpansTest {
     Attributes attributes = span(spanName).getAttributes();
     assertEquals("version-3", attributes.get(PROMPT_VERSION_ID));
     assertNull(attributes.get(AttributeKey.stringKey("statsig.llm.prompt_template_variables")));
-    assertEquals("version-3", event(spanName).metadata.get("statsig.llm.prompt_version_id"));
-    assertFalse(event(spanName).metadata.containsKey("statsig.llm.prompt_template_variables"));
+  }
+
+  // ----------------------------------------------------------------------
+  // Statsig events
+  // ----------------------------------------------------------------------
+
+  @Test
+  public void spansReachStatsigOnlyThroughTheExporterNotAsStatsigEvents() {
+    // Earlier versions logged a statsig::gen_ai event for each span, through the Statsig instance
+    // of the shared StatsigAI.
+    Statsig statsig = mock(Statsig.class);
+    StatsigAI.removeSharedInstance();
+    StatsigAI.newShared(StatsigInitConfig.coreAttached(statsig)).join();
+    try {
+      assertSame(statsig, StatsigAI.shared().getStatsig());
+      // Failing model calls and tools, with and without exception details captured.
+      OpenAIClient failing =
+          OpenAIWrapper.wrap(mockFailingOpenAIClient(params, new IllegalStateException("bad")));
+      OpenAIClient failingWithDetails =
+          OpenAIWrapper.wrap(
+              mockFailingOpenAIClient(params, new IllegalStateException("bad")),
+              OpenAIWrapperConfig.builder()
+                  .setCaptureOptions(
+                      GenAICaptureOptions.builder().captureExceptionDetails(true).build())
+                  .build());
+      Supplier<String> failingTool =
+          wrap(
+              WrapOptions.tool("fails").build(),
+              () -> {
+                throw new IllegalStateException("bad news");
+              });
+      Supplier<String> failingToolWithDetails =
+          wrap(
+              WrapOptions.tool("fails").setCaptureExceptionDetails(true).build(),
+              () -> {
+                throw new IllegalStateException("bad news");
+              });
+
+      wrap(
+              WrapOptions.workflow("agent-turn").setAttribute("custom.attr", "provided").build(),
+              () -> {
+                wrap(WrapOptions.tool("lookup").build(), () -> "ok").get();
+                openai.chat().completions().create(params);
+                assertThrows(
+                    IllegalStateException.class, () -> failing.chat().completions().create(params));
+                assertThrows(
+                    IllegalStateException.class,
+                    () -> failingWithDetails.chat().completions().create(params));
+                assertThrows(IllegalStateException.class, failingTool::get);
+                assertThrows(IllegalStateException.class, failingToolWithDetails::get);
+              })
+          .run();
+
+      List<String> names = new ArrayList<String>();
+      int failed = 0;
+      for (SpanData span : exporter.getFinishedSpanItems()) {
+        names.add(span.getName());
+        if (span.getStatus().getStatusCode() == StatusCode.ERROR) {
+          failed++;
+        }
+      }
+      Collections.sort(names);
+      assertEquals(
+          Arrays.asList(
+              MODEL_SPAN,
+              MODEL_SPAN,
+              MODEL_SPAN,
+              "execute_tool",
+              "execute_tool",
+              "execute_tool",
+              "invoke_workflow"),
+          names);
+      assertEquals(4, failed);
+      verify(statsig, never()).logEvent(any(StatsigUser.class), anyString(), anyString(), anyMap());
+      verifyNoInteractions(statsig);
+    } finally {
+      StatsigAI.removeSharedInstance();
+    }
   }
 
   // ----------------------------------------------------------------------
@@ -917,7 +939,6 @@ public class GenAISpansTest {
         assertEquals(workflow.getTraceId(), span.getTraceId());
       }
     }
-    assertEquals("1", event("invoke_workflow").metadata.get("statsig.span.llm_root"));
   }
 
   @Test
@@ -939,12 +960,8 @@ public class GenAISpansTest {
     assertEquals("staging", attrs.get(AttributeKey.stringKey("env.stage")));
     assertEquals("1", attrs.get(LLM_ROOT));
     assertEquals("workflow", attrs.get(GEN_AI_SPAN_TYPE));
+    assertEquals("outer-workflow", attrs.get(WORKFLOW_NAME));
     assertEquals("workflow-user", attrs.get(USER_ID));
-
-    LoggedEvent event = onlyEvent();
-    assertEquals("invoke_workflow", event.name);
-    assertEquals("outer-workflow", event.metadata.get("statsig.gen_ai.workflow.name"));
-    assertEquals("staging", event.metadata.get("env.stage"));
   }
 
   @Test
@@ -1077,20 +1094,6 @@ public class GenAISpansTest {
     throw new AssertionError("No span named " + name);
   }
 
-  private LoggedEvent onlyEvent() {
-    assertEquals(1, events.size());
-    return events.get(0);
-  }
-
-  private LoggedEvent event(String name) {
-    for (LoggedEvent event : events) {
-      if (event.name.equals(name)) {
-        return event;
-      }
-    }
-    throw new AssertionError("No event for " + name);
-  }
-
   private static OpenAIClient mockOpenAIClient(ChatCompletionCreateParams params) {
     OpenAIClient client = mock(OpenAIClient.class);
     ChatService chatService = mock(ChatService.class);
@@ -1101,21 +1104,20 @@ public class GenAISpansTest {
     return client;
   }
 
+  private static OpenAIClient mockFailingOpenAIClient(
+      ChatCompletionCreateParams params, RuntimeException error) {
+    OpenAIClient client = mock(OpenAIClient.class);
+    ChatService chatService = mock(ChatService.class);
+    ChatCompletionService chatCompletionService = mock(ChatCompletionService.class);
+    when(client.chat()).thenReturn(chatService);
+    when(chatService.completions()).thenReturn(chatCompletionService);
+    when(chatCompletionService.create(params)).thenThrow(error);
+    return client;
+  }
+
   private static void resetOtelSingleton() throws Exception {
     Field instanceField = OtelSingleton.class.getDeclaredField("instance");
     instanceField.setAccessible(true);
     instanceField.set(null, null);
-  }
-
-  private static final class LoggedEvent {
-    final StatsigUser user;
-    final String name;
-    final Map<String, String> metadata;
-
-    LoggedEvent(StatsigUser user, String name, Map<String, String> metadata) {
-      this.user = user;
-      this.name = name;
-      this.metadata = new HashMap<String, String>(metadata);
-    }
   }
 }

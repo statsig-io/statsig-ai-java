@@ -75,14 +75,15 @@ final class EvalResultsSender {
       String evalRunName,
       String dataset,
       Map<String, Double> summaryScores,
-      Map<String, Object> parameters) {
+      Map<String, Object> parameters,
+      boolean sendContent) {
     try {
       if (summaryScores != null) {
         validateSummary(summaryScores);
       }
       byte[] body =
           MAPPER.writeValueAsBytes(
-              payload(records, evalRunName, dataset, summaryScores, parameters));
+              payload(records, evalRunName, dataset, summaryScores, parameters, sendContent));
       String url = endpoint + "/" + encodeURIComponent(name);
       HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
       try {
@@ -125,10 +126,11 @@ final class EvalResultsSender {
       String evalRunName,
       String dataset,
       Map<String, Double> summaryScores,
-      Map<String, Object> parameters) {
+      Map<String, Object> parameters,
+      boolean sendContent) {
     List<Map<String, Object>> results = new ArrayList<>();
     for (SentRecord record : records) {
-      results.add(serializeRecord(record));
+      results.add(sendContent ? serializeRecord(record) : serializeScoresOnly(record));
     }
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("results", results);
@@ -161,6 +163,42 @@ final class EvalResultsSender {
     if (record.getExpected() != null) {
       result.put("expected", stringify(record.getExpected()));
     }
+    putIDsAndMeasurements(result, sent);
+    Map<String, Object> scores = new LinkedHashMap<>();
+    for (Map.Entry<String, ScoreWithMetadata> entry : sent.scores.entrySet()) {
+      ScoreWithMetadata score = entry.getValue();
+      Map<String, Object> serialized = new LinkedHashMap<>();
+      serialized.put("score", score.getScore());
+      if (score.getMetadata() != null) {
+        serialized.put("metadata", stringifyValues(score.getMetadata()));
+      }
+      scores.put(entry.getKey(), serialized);
+    }
+    result.put("scores", scores);
+    return result;
+  }
+
+  // For sendContent(false), like Node's toScoresOnlyRecord: the record without its text, built
+  // field by field so nothing else it holds is sent. The API requires the input and output, so
+  // they're empty strings. The expected value and the scorers' metadata are left out.
+  private static Map<String, Object> serializeScoresOnly(SentRecord sent) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("input", "");
+    result.put("output", "");
+    putIDsAndMeasurements(result, sent);
+    Map<String, Object> scores = new LinkedHashMap<>();
+    for (Map.Entry<String, ScoreWithMetadata> entry : sent.scores.entrySet()) {
+      Map<String, Object> serialized = new LinkedHashMap<>();
+      serialized.put("score", entry.getValue().getScore());
+      scores.put(entry.getKey(), serialized);
+    }
+    result.put("scores", scores);
+    return result;
+  }
+
+  // The fields sent with or without content: the category, IDs, error flag, latency and tokens.
+  private static void putIDsAndMeasurements(Map<String, Object> result, SentRecord sent) {
+    EvalDataRecord<?, ?> record = sent.record;
     if (record.getCategoryAsGiven() != null) {
       result.put("category", record.getCategoryAsGiven());
     }
@@ -183,18 +221,6 @@ final class EvalResultsSender {
     if (sent.outputTokens != null) {
       result.put("outputTokens", sent.outputTokens);
     }
-    Map<String, Object> scores = new LinkedHashMap<>();
-    for (Map.Entry<String, ScoreWithMetadata> entry : sent.scores.entrySet()) {
-      ScoreWithMetadata score = entry.getValue();
-      Map<String, Object> serialized = new LinkedHashMap<>();
-      serialized.put("score", score.getScore());
-      if (score.getMetadata() != null) {
-        serialized.put("metadata", stringifyValues(score.getMetadata()));
-      }
-      scores.put(entry.getKey(), serialized);
-    }
-    result.put("scores", scores);
-    return result;
   }
 
   // Parameter values that aren't strings are sent as JSON, like Node's serializeParameters.

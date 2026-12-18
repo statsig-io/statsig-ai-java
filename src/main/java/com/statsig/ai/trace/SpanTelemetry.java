@@ -1,38 +1,26 @@
 package com.statsig.ai.trace;
 
-import com.statsig.Statsig;
-import com.statsig.StatsigUser;
-import com.statsig.ai.StatsigAI;
-import com.statsig.ai.trace.singleton.OtelSingleton;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.*;
-import io.opentelemetry.context.Context;
 import java.lang.reflect.Array;
 import java.util.*;
 
 /**
- * Wraps an OTEL Span with attribute helpers, JSON truncation, exception handling, metadata
- * aggregation, and Statsig event logging. Model call spans and {@link GenAISpans} spans each log
- * one {@code statsig::gen_ai} event through it when they end.
+ * Wraps an OTEL Span with attribute helpers, JSON truncation and exception handling. Model call
+ * spans and {@link GenAISpans} spans record their attributes, status and errors through it, on the
+ * span only, so they reach Statsig only through the OpenTelemetry exporter. A collector you run can
+ * then remove or mask them first.
  *
  * <p>Like the Node SDK, strings, booleans and numbers are recorded as they are, and anything else,
  * including lists and arrays, as JSON.
  *
  * <p>Exception messages and stack traces can hold user input, so by default a failed span records
- * only the exception's type. See {@link #SpanTelemetry(Span, String, int, SpanEventLogger,
- * boolean)}.
+ * only the exception's type. See {@link #SpanTelemetry(Span, int, boolean)}.
  */
 public final class SpanTelemetry {
 
   public static final int DEFAULT_MAX_JSON_CHARS = 40_000;
-
-  /** The user ID {@code statsig::gen_ai} events are logged with. */
-  public static final String GEN_AI_EVENT_USER_ID = "statsig-ai-openai-wrapper";
-
-  private static final String EVENT_USER_CUSTOM_ID_SERVICE = "service";
-  private static final String EVENT_USER_CUSTOM_ID_VERSION = "version";
-  private static final String EVENT_USER_CUSTOM_ID_ENVIRONMENT = "environment";
 
   /** Milliseconds from the span's start to the first token or response. */
   public static final String ATTR_TIME_TO_FIRST_TOKEN_MS =
@@ -43,51 +31,30 @@ public final class SpanTelemetry {
       AttributeKey.stringKey("exception.type");
 
   private final Span span;
-  private final String spanName;
   private final int maxJsonChars;
   private final boolean captureExceptionDetails;
   private final long startNano = System.nanoTime();
-  private final SpanEventLogger eventLogger;
-  // The tracer's service name, version and environment, from Otel.initialize, when the span starts.
-  private final StatsigResourceAttributes resources = OtelSingleton.getResourceAttributesStatic();
 
-  private final Map<String, String> metadata = new HashMap<String, String>();
   private boolean ended = false;
 
-  /**
-   * Like {@link #SpanTelemetry(Span, String, int, SpanEventLogger, boolean)}, recording only the
-   * type of an exception.
-   */
-  public SpanTelemetry(Span span, String spanName, int maxJsonChars, SpanEventLogger logger) {
-    this(span, spanName, maxJsonChars, logger, false);
+  /** Like {@link #SpanTelemetry(Span, int, boolean)}, recording only the type of an exception. */
+  public SpanTelemetry(Span span, int maxJsonChars) {
+    this(span, maxJsonChars, false);
   }
 
   /**
-   * Wraps {@code span}, which logs its {@code statsig::gen_ai} event with {@code logger} when it
-   * ends.
+   * Wraps {@code span}.
    *
+   * @param maxJsonChars the length after which JSON attributes are truncated
    * @param captureExceptionDetails whether {@link #recordException} and {@link #fail} record an
    *     exception's message and stack trace, as well as its type. Exception text can hold user
    *     input, such as a provider error that quotes the request, so leave it false unless you've
    *     opted in.
    */
-  public SpanTelemetry(
-      Span span,
-      String spanName,
-      int maxJsonChars,
-      SpanEventLogger logger,
-      boolean captureExceptionDetails) {
+  public SpanTelemetry(Span span, int maxJsonChars, boolean captureExceptionDetails) {
     this.span = Objects.requireNonNull(span);
-    this.spanName = Objects.requireNonNull(spanName);
     this.maxJsonChars = Math.max(0, maxJsonChars);
     this.captureExceptionDetails = captureExceptionDetails;
-    this.eventLogger = logger == null ? SpanEventLogger.noop() : logger;
-
-    metadata.put("span.name", spanName);
-
-    SpanContext ctx = span.getSpanContext();
-    metadata.put("span.trace_id", ctx.getTraceId());
-    metadata.put("span.span_id", ctx.getSpanId());
   }
 
   public Span getSpan() {
@@ -104,14 +71,12 @@ public final class SpanTelemetry {
     if (value instanceof String) {
       String s = (String) value;
       span.setAttribute(key, s);
-      metadata.put(key, s);
       return;
     }
 
     if (value instanceof Boolean) {
       Boolean b = (Boolean) value;
       span.setAttribute(key, b);
-      metadata.put(key, b.toString());
       return;
     }
 
@@ -122,7 +87,6 @@ public final class SpanTelemetry {
       } else {
         span.setAttribute(key, n.longValue());
       }
-      metadata.put(key, n.toString());
       return;
     }
 
@@ -150,10 +114,7 @@ public final class SpanTelemetry {
     String rendered = truncated ? json.substring(0, maxJsonChars) + "…(truncated)" : json;
 
     span.setAttribute(key, rendered);
-    metadata.put(key, rendered);
-
     span.setAttribute(key + "_len", (long) json.length());
-    metadata.put(key + "_len", String.valueOf(json.length()));
   }
 
   // ----------------------------------------------------------------------
@@ -172,37 +133,30 @@ public final class SpanTelemetry {
     } else {
       span.setStatus(code, message);
     }
-
-    metadata.put("span.status_code", code.name());
-    metadata.put("span.status_code_value", String.valueOf(code.ordinal()));
-    if (message != null) metadata.put("span.status_message", message);
   }
 
   /**
-   * Adds an {@code exception} event to the span, and {@code exception.type} to the {@code
-   * statsig::gen_ai} event. By default the span event holds only {@code exception.type}. With
-   * exception details captured, it's {@link Span#recordException}'s event, which also holds the
-   * message and stack trace, and the {@code statsig::gen_ai} event gets {@code exception.message}.
+   * Adds an {@code exception} event to the span. By default it holds only {@code exception.type}.
+   * With exception details captured, it's {@link Span#recordException}'s event, which also holds
+   * the message and stack trace.
    */
   public void recordException(Throwable error) {
     if (error == null) return;
 
     if (captureExceptionDetails) {
       span.recordException(error);
-      if (error.getMessage() != null) metadata.put("exception.message", error.getMessage());
     } else {
       // The type only, named the way Span.recordException names it.
       String canonicalName = error.getClass().getCanonicalName();
       String type = canonicalName != null ? canonicalName : error.getClass().getName();
       span.addEvent(EXCEPTION_EVENT_NAME, Attributes.of(EXCEPTION_TYPE, type));
     }
-    metadata.put("exception.type", error.getClass().getName());
   }
 
   /**
    * Records {@code error} with {@link #recordException} and marks the span ERROR. By default the
    * status has no description. With exception details captured, its description is the exception's
-   * message, also recorded as {@code span.status_message} on the {@code statsig::gen_ai} event.
+   * message.
    */
   public void fail(Throwable error) {
     recordException(error);
@@ -230,127 +184,23 @@ public final class SpanTelemetry {
   // End
   // ----------------------------------------------------------------------
 
-  /**
-   * Ends the span and logs its {@code statsig::gen_ai} event, with the activity ID from the current
-   * context. The event metadata has the span's attributes and status, and its {@code duration} in
-   * milliseconds. Does nothing when the span has already ended.
-   */
+  /** Ends the span. Does nothing when the span has already ended. */
   public void end() {
-    end(Context.current());
-  }
-
-  /**
-   * Ends the span and logs its {@code statsig::gen_ai} event, with the activity ID from the Statsig
-   * context in {@code ctx}, for spans that end on another thread. Does nothing when the span has
-   * already ended.
-   */
-  public void end(Context ctx) {
     if (ended) return;
     ended = true;
 
     span.end();
-
-    Map<String, String> eventMetadata = new HashMap<String, String>(metadata);
-    eventMetadata.put("duration", String.valueOf(elapsedMillis()));
-    eventLogger.log(
-        eventUser(resources, ctx), spanName, Collections.unmodifiableMap(eventMetadata));
-  }
-
-  /**
-   * The user a {@code statsig::gen_ai} event is logged with: {@link #GEN_AI_EVENT_USER_ID}, with
-   * custom IDs {@code service}, {@code version} and {@code environment} (from the tracer's resource
-   * attributes) and {@code statsig.activity_id} (from the Statsig context in {@code ctx}), each
-   * only when it's set.
-   */
-  static StatsigUser eventUser(StatsigResourceAttributes resources, Context ctx) {
-    Map<String, String> customIDs = new LinkedHashMap<String, String>();
-    putIfSet(customIDs, EVENT_USER_CUSTOM_ID_SERVICE, resources.getService());
-    putIfSet(customIDs, EVENT_USER_CUSTOM_ID_VERSION, resources.getVersion());
-    putIfSet(customIDs, EVENT_USER_CUSTOM_ID_ENVIRONMENT, resources.getEnvironment());
-    StatsigContextItem statsigContext = StatsigContextUtils.getActiveStatsigContext(ctx);
-    if (statsigContext != null && statsigContext.getActivityID() != null) {
-      customIDs.put(StatsigTraceConventions.ATTR_ACTIVITY_ID, statsigContext.getActivityID());
-    }
-    StatsigUser.Builder user = new StatsigUser.Builder().setUserID(GEN_AI_EVENT_USER_ID);
-    if (!customIDs.isEmpty()) {
-      user.setCustomIDs(customIDs);
-    }
-    return user.build();
   }
 
   // ----------------------------------------------------------------------
   // Helpers
   // ----------------------------------------------------------------------
 
-  private static void putIfSet(Map<String, String> map, String key, String value) {
-    if (value != null && !value.isEmpty()) {
-      map.put(key, value);
-    }
-  }
-
   private static String safeStringify(Object v) {
     try {
       return JsonStringifier.stringify(v);
     } catch (Throwable t) {
       return String.valueOf(v);
-    }
-  }
-
-  // ----------------------------------------------------------------------
-  // Statsig event logger
-  // ----------------------------------------------------------------------
-
-  public interface SpanEventLogger {
-    /**
-     * Logs a span's {@code statsig::gen_ai} event.
-     *
-     * @param user the event user: {@code statsig-ai-openai-wrapper}, with the tracer's service
-     *     name, version and environment and the activity ID as custom IDs when they're set
-     * @param name the span name
-     * @param metadata the span's attributes and status, and its {@code duration} in milliseconds
-     */
-    void log(StatsigUser user, String name, Map<String, String> metadata);
-
-    static SpanEventLogger noop() {
-      return new SpanEventLogger() {
-        public void log(StatsigUser u, String n, Map<String, String> m) {}
-      };
-    }
-  }
-
-  public static SpanEventLogger statsigEventLogger() {
-    return StatsigEventLogger.INSTANCE;
-  }
-
-  private static final class StatsigEventLogger implements SpanEventLogger {
-    static final StatsigEventLogger INSTANCE = new StatsigEventLogger();
-
-    private static final String EVENT_NAME = "statsig::gen_ai";
-
-    private volatile boolean warned = false;
-
-    public void log(StatsigUser user, String spanName, Map<String, String> metadata) {
-      Statsig statsig = getStatsig();
-      if (statsig == null) {
-        warnOnce();
-        return;
-      }
-      statsig.logEvent(user, EVENT_NAME, spanName, metadata);
-    }
-
-    private Statsig getStatsig() {
-      if (!StatsigAI.hasShared()) return null;
-      StatsigAI ai = StatsigAI.shared();
-      return ai == null ? null : ai.getStatsig();
-    }
-
-    private void warnOnce() {
-      if (warned) return;
-      synchronized (this) {
-        if (warned) return;
-        warned = true;
-        System.err.println("[StatsigAI] No shared StatsigAI instance. Call StatsigAI.newShared().");
-      }
     }
   }
 

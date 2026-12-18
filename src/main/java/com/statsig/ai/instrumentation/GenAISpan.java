@@ -53,8 +53,8 @@ public final class GenAISpan {
     telemetry.fail(error);
   }
 
-  /** Ends the span and logs its {@code statsig::gen_ai} event. Does nothing after the first. */
+  /** Ends the span. Does nothing after the first. */
   public void end() {
-    telemetry.end(context);
+    telemetry.end();
   }
 }

@@ -86,6 +86,7 @@ public final class Eval<I, O, E> {
   private final String evalRunName;
   private final Function<List<EvalResultRecord<I, O, E>>, Map<String, ? extends Number>>
       summaryScorer;
+  private final boolean sendContent;
   private final Executor executor;
   private final String apiKey;
   private final String endpoint;
@@ -107,6 +108,7 @@ public final class Eval<I, O, E> {
     this.parameters = Collections.unmodifiableMap(new LinkedHashMap<>(builder.parameters));
     this.evalRunName = builder.evalRunName;
     this.summaryScorer = builder.summaryScorer;
+    this.sendContent = builder.sendContent;
     this.executor = builder.executor;
     this.apiKey = apiKey;
     this.endpoint = builder.endpoint;
@@ -484,7 +486,7 @@ public final class Eval<I, O, E> {
       flushRecordSpans();
     }
     EvalResultsSender.send(
-        endpoint, name, apiKey, sent, evalRunName, dataset, summaryScores, parameters);
+        endpoint, name, apiKey, sent, evalRunName, dataset, summaryScores, parameters, sendContent);
     return new EvalResult<>(unmodifiableResults, anyError, summaryScores);
   }
 
@@ -692,6 +694,7 @@ public final class Eval<I, O, E> {
     private String evalRunName;
     private String dataset;
     private Function<List<EvalResultRecord<I, O, E>>, Map<String, ? extends Number>> summaryScorer;
+    private boolean sendContent = true;
     private Executor executor;
     private String apiKey;
     private String endpoint = EvalResultsSender.DEFAULT_ENDPOINT;
@@ -780,6 +783,22 @@ public final class Eval<I, O, E> {
     public Builder<I, O, E> summaryScores(
         Function<List<EvalResultRecord<I, O, E>>, Map<String, ? extends Number>> summaryScorer) {
       this.summaryScorer = summaryScorer;
+      return this;
+    }
+
+    /**
+     * Whether each record's input, output and expected value, and the metadata its scorers return,
+     * are sent to Statsig with its scores. Defaults to true.
+     *
+     * <p>Set it to false to keep record text out of the upload, for example when your spans go
+     * through an OpenTelemetry collector that scrubs them. Input and output are then sent as empty
+     * strings, and expected values and scorer metadata are left out. Scores, categories, row IDs,
+     * trace and span IDs, latency, token counts, the error flag, the run name, the dataset,
+     * parameters and summary scores are still sent. {@link Eval#run()} still returns the full
+     * results.
+     */
+    public Builder<I, O, E> sendContent(boolean sendContent) {
+      this.sendContent = sendContent;
       return this;
     }
 

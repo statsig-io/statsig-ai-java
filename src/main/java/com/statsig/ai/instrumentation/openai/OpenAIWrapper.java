@@ -54,7 +54,7 @@ public final class OpenAIWrapper {
     return wrap(client, new GenAITelemetry(OpenAIAttributes.INSTRUMENTATION_NAME, config));
   }
 
-  // Tests pass a GenAITelemetry that reads the statsig::gen_ai events.
+  // Tests pass their own GenAITelemetry.
   static OpenAIClient wrap(OpenAIClient client, GenAITelemetry telemetry) {
     Objects.requireNonNull(client, "client");
     return OpenAIServiceHandler.wrap(OpenAIClient.class, client, "", telemetry);
